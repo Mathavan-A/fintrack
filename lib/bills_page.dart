@@ -1,0 +1,387 @@
+import 'package:flutter/material.dart';
+
+import 'db.dart';
+import 'util.dart';
+import 'widgets.dart';
+
+class BillsPage extends StatefulWidget {
+  const BillsPage({super.key});
+  @override
+  State<BillsPage> createState() => _BillsPageState();
+}
+
+class _BillsPageState extends State<BillsPage>
+    with SingleTickerProviderStateMixin, Reloader<BillsPage> {
+  late final TabController tabs = TabController(length: 2, vsync: this);
+  List<Bill> bills = [];
+  List<Sub> subs = [];
+
+  @override
+  void initState() {
+    super.initState();
+    tabs.addListener(() {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    tabs.dispose();
+    super.dispose();
+  }
+
+  @override
+  Future<void> load() async {
+    final b = await Db.bills();
+    final s = await Db.subs();
+    if (!mounted) return;
+    setState(() {
+      bills = b;
+      subs = s;
+    });
+  }
+
+  // ---------------------------------------------------------------- dialogs
+
+  Future<void> _addBill() async {
+    final name = TextEditingController();
+    final amt = TextEditingController();
+    DateTime due = DateTime.now().add(const Duration(days: 7));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => StatefulBuilder(
+        builder: (d, setD) => AlertDialog(
+          title: const Text('Add bill'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                  controller: name,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Bill name')),
+              TextField(
+                  controller: amt,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                      prefixText: '₹ ', labelText: 'Amount')),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.calendar_today),
+                label: Text('Due ${dateStr(due.millisecondsSinceEpoch)}'),
+                onPressed: () async {
+                  final p = await showDatePicker(
+                      context: d,
+                      initialDate: due,
+                      firstDate: DateTime(2020),
+                      lastDate: DateTime(2100));
+                  if (p != null) setD(() => due = p);
+                },
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(d, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(d, true),
+                child: const Text('Add')),
+          ],
+        ),
+      ),
+    );
+    final a = double.tryParse(amt.text.replaceAll(',', '').trim());
+    final n = name.text.trim();
+    if (ok != true || a == null || a <= 0 || n.isEmpty) return;
+    await Db.addBill(Bill(
+        name: n,
+        amount: a,
+        due: DateTime(due.year, due.month, due.day, 9).millisecondsSinceEpoch));
+  }
+
+  Future<void> _addSub([Sub? preset]) async {
+    final name = TextEditingController(text: preset?.name ?? '');
+    final amt = TextEditingController(
+        text: preset == null ? '' : preset.amount.toStringAsFixed(0));
+    final day = TextEditingController(text: '${preset?.day ?? DateTime.now().day}');
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        title: const Text('Add subscription'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+                controller: name,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(labelText: 'Name')),
+            TextField(
+                controller: amt,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    prefixText: '₹ ', labelText: 'Monthly amount')),
+            TextField(
+                controller: day,
+                keyboardType: TextInputType.number,
+                decoration:
+                    const InputDecoration(labelText: 'Renews on day of month')),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(d, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(d, true),
+              child: const Text('Add')),
+        ],
+      ),
+    );
+    final a = double.tryParse(amt.text.replaceAll(',', '').trim());
+    final dd = int.tryParse(day.text.trim());
+    final n = name.text.trim();
+    if (ok != true || a == null || a <= 0 || n.isEmpty) return;
+    await Db.addSub(Sub(name: n, amount: a, day: (dd ?? 1).clamp(1, 28).toInt()));
+  }
+
+  /// Looks at the last 4 months of expenses for merchants charged in 2+ months
+  /// with a similar amount.
+  Future<void> _detect() async {
+    final now = DateTime.now();
+    final since =
+        DateTime(now.year, now.month - 3, 1).millisecondsSinceEpoch;
+    final t = await Db.txnsBetween(since, now.millisecondsSinceEpoch + 1);
+    final groups = <String, List<Txn>>{};
+    for (final x in t.where((x) => x.expense)) {
+      groups.putIfAbsent(x.merchant.toLowerCase(), () => []).add(x);
+    }
+    final known = subs.map((s) => s.name.toLowerCase()).toSet();
+    final found = <Sub>[];
+    groups.forEach((k, list) {
+      if (known.contains(k)) return;
+      final months = <int>{};
+      double lo = double.infinity, hi = 0;
+      for (final x in list) {
+        final d = DateTime.fromMillisecondsSinceEpoch(x.ts);
+        months.add(d.year * 12 + d.month);
+        if (x.amount < lo) lo = x.amount;
+        if (x.amount > hi) hi = x.amount;
+      }
+      if (months.length >= 2 && lo > 0 && hi / lo <= 1.1) {
+        final latest = list.first; // list is newest first
+        found.add(Sub(
+            name: latest.merchant,
+            amount: latest.amount,
+            day: DateTime.fromMillisecondsSinceEpoch(latest.ts).day.clamp(1, 28).toInt()));
+      }
+    });
+    if (!mounted) return;
+    if (found.isEmpty) {
+      snack(context, 'No recurring payments found yet');
+      return;
+    }
+    final chosen = <Sub>{...found};
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => StatefulBuilder(
+        builder: (d, setD) => AlertDialog(
+          title: const Text('Recurring payments found'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final s in found)
+                  CheckboxListTile(
+                    value: chosen.contains(s),
+                    title: Text(s.name),
+                    subtitle: Text('${money(s.amount)} • around day ${s.day}'),
+                    onChanged: (v) => setD(() {
+                      if (v == true) {
+                        chosen.add(s);
+                      } else {
+                        chosen.remove(s);
+                      }
+                    }),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(d, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(d, true),
+                child: const Text('Add selected')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    for (final s in chosen) {
+      await Db.addSub(s);
+    }
+  }
+
+  // ---------------------------------------------------------------- build
+
+  @override
+  Widget build(BuildContext context) {
+    final onBills = tabs.index == 0;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Bills & Subscriptions'),
+        bottom: TabBar(
+          controller: tabs,
+          tabs: const [Tab(text: 'Bills'), Tab(text: 'Subscriptions')],
+        ),
+        actions: [
+          if (!onBills)
+            IconButton(
+                tooltip: 'Find recurring payments',
+                icon: const Icon(Icons.auto_awesome),
+                onPressed: _detect),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: null,
+        onPressed: onBills ? _addBill : _addSub,
+        icon: const Icon(Icons.add),
+        label: Text(onBills ? 'Add bill' : 'Add subscription'),
+      ),
+      body: TabBarView(
+        controller: tabs,
+        children: [_billsTab(context), _subsTab(context)],
+      ),
+    );
+  }
+
+  Widget _billsTab(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    if (bills.isEmpty) {
+      return const SingleChildScrollView(
+          child: EmptyState(
+              icon: Icons.receipt_long,
+              text:
+                  'No bills yet.\nBill reminders in your SMS are added automatically, or tap Add bill.'));
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final unpaid = bills.where((b) => !b.paid).fold<double>(0, (s, b) => s + b.amount);
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 96),
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text('Unpaid: ${money(unpaid)}',
+              style: Theme.of(context).textTheme.titleMedium),
+        ),
+        for (final b in bills)
+          Dismissible(
+            key: ValueKey('bill${b.id}'),
+            direction: DismissDirection.endToStart,
+            background: Container(
+              color: cs.errorContainer,
+              alignment: Alignment.centerRight,
+              padding: const EdgeInsets.only(right: 20),
+              child: Icon(Icons.delete, color: cs.error),
+            ),
+            confirmDismiss: (_) =>
+                confirm(context, 'Delete bill?', b.name),
+            onDismissed: (_) => Db.deleteBill(b.id!),
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: b.paid
+                    ? cs.surfaceContainerHighest
+                    : (b.due < now ? cs.errorContainer : cs.secondaryContainer),
+                child: Icon(b.paid ? Icons.check : Icons.receipt_long,
+                    color: b.paid
+                        ? cs.outline
+                        : (b.due < now ? cs.error : cs.secondary)),
+              ),
+              title: Text(b.name,
+                  style: TextStyle(
+                      decoration:
+                          b.paid ? TextDecoration.lineThrough : null)),
+              subtitle: Text(b.paid
+                  ? 'Paid'
+                  : (b.due < now
+                      ? 'Overdue since ${dateStr(b.due)}'
+                      : 'Due ${dateStr(b.due)}') +
+                      (b.source == 'manual' ? '' : ' • from ${b.source == 'sms' ? 'SMS' : 'notification'}')),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(money(b.amount),
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  IconButton(
+                    tooltip: b.paid ? 'Mark unpaid' : 'Mark paid',
+                    icon: Icon(b.paid
+                        ? Icons.undo
+                        : Icons.check_circle_outline),
+                    onPressed: () => Db.setBillPaid(b.id!, !b.paid),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _subsTab(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    if (subs.isEmpty) {
+      return SingleChildScrollView(
+        child: Column(
+          children: [
+            const EmptyState(
+                icon: Icons.autorenew,
+                text: 'No subscriptions yet.\nAdd one, or let FinTrack find recurring payments in your history.'),
+            FilledButton.tonalIcon(
+                onPressed: _detect,
+                icon: const Icon(Icons.auto_awesome),
+                label: const Text('Find recurring payments')),
+          ],
+        ),
+      );
+    }
+    final monthly =
+        subs.where((s) => s.active).fold<double>(0, (a, s) => a + s.amount);
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 96),
+      children: [
+        Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(
+              '${money(monthly)} per month • ${money(monthly * 12)} per year',
+              style: Theme.of(context).textTheme.titleMedium),
+        ),
+        for (final s in subs)
+          Dismissible(
+            key: ValueKey('sub${s.id}'),
+            direction: DismissDirection.endToStart,
+            background: Container(
+              color: cs.errorContainer,
+              alignment: Alignment.centerRight,
+              padding: const EdgeInsets.only(right: 20),
+              child: Icon(Icons.delete, color: cs.error),
+            ),
+            confirmDismiss: (_) =>
+                confirm(context, 'Delete subscription?', s.name),
+            onDismissed: (_) => Db.deleteSub(s.id!),
+            child: ListTile(
+              leading: CircleAvatar(
+                  backgroundColor: cs.tertiaryContainer,
+                  child: Icon(Icons.autorenew, color: cs.tertiary)),
+              title: Text(s.name),
+              subtitle: Text('${money(s.amount)} • renews on day ${s.day}'),
+              trailing: Switch(
+                  value: s.active,
+                  onChanged: (v) => Db.setSubActive(s.id!, v)),
+            ),
+          ),
+      ],
+    );
+  }
+}

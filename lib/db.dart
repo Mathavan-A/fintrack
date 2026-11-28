@@ -1,0 +1,347 @@
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart';
+
+class Txn {
+  int? id;
+  double amount;
+  bool expense;
+  String merchant;
+  String category;
+  int ts;
+  String source; // manual | sms | notif
+  String note;
+  String account;
+  String? hash;
+
+  Txn({
+    this.id,
+    required this.amount,
+    required this.expense,
+    required this.merchant,
+    required this.category,
+    required this.ts,
+    this.source = 'manual',
+    this.note = '',
+    this.account = '',
+    this.hash,
+  });
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'amount': amount,
+        'expense': expense ? 1 : 0,
+        'merchant': merchant,
+        'category': category,
+        'ts': ts,
+        'source': source,
+        'note': note,
+        'account': account,
+        'hash': hash,
+      };
+
+  static Txn fromMap(Map<String, Object?> m) => Txn(
+        id: m['id'] as int?,
+        amount: (m['amount'] as num).toDouble(),
+        expense: (m['expense'] as int) == 1,
+        merchant: m['merchant'] as String,
+        category: m['category'] as String,
+        ts: m['ts'] as int,
+        source: m['source'] as String,
+        note: (m['note'] as String?) ?? '',
+        account: (m['account'] as String?) ?? '',
+        hash: m['hash'] as String?,
+      );
+}
+
+class Bill {
+  int? id;
+  String name;
+  double amount;
+  int due;
+  bool paid;
+  String source;
+  String? hash;
+
+  Bill({
+    this.id,
+    required this.name,
+    required this.amount,
+    required this.due,
+    this.paid = false,
+    this.source = 'manual',
+    this.hash,
+  });
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'name': name,
+        'amount': amount,
+        'due': due,
+        'paid': paid ? 1 : 0,
+        'source': source,
+        'hash': hash,
+      };
+
+  static Bill fromMap(Map<String, Object?> m) => Bill(
+        id: m['id'] as int?,
+        name: m['name'] as String,
+        amount: (m['amount'] as num).toDouble(),
+        due: m['due'] as int,
+        paid: (m['paid'] as int) == 1,
+        source: m['source'] as String,
+        hash: m['hash'] as String?,
+      );
+}
+
+class Sub {
+  int? id;
+  String name;
+  double amount;
+  int day; // day of month
+  bool active;
+
+  Sub({
+    this.id,
+    required this.name,
+    required this.amount,
+    required this.day,
+    this.active = true,
+  });
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'name': name,
+        'amount': amount,
+        'day': day,
+        'active': active ? 1 : 0,
+      };
+
+  static Sub fromMap(Map<String, Object?> m) => Sub(
+        id: m['id'] as int?,
+        name: m['name'] as String,
+        amount: (m['amount'] as num).toDouble(),
+        day: m['day'] as int,
+        active: (m['active'] as int) == 1,
+      );
+}
+
+class Db {
+  static Database? _db;
+
+  /// Bumped whenever data changes so screens can reload.
+  static final ValueNotifier<int> version = ValueNotifier<int>(0);
+  static void bump() => version.value++;
+
+  static Future<Database> get db async => _db ??= await _open();
+
+  static Future<Database> _open() async {
+    final path = p.join(await getDatabasesPath(), 'fintrack.db');
+    return openDatabase(
+      path,
+      version: 1,
+      onCreate: (d, v) async {
+        await d.execute('''
+CREATE TABLE txns(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  amount REAL NOT NULL,
+  expense INTEGER NOT NULL,
+  merchant TEXT NOT NULL,
+  category TEXT NOT NULL,
+  ts INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  account TEXT NOT NULL DEFAULT '',
+  hash TEXT UNIQUE
+)''');
+        await d.execute('CREATE INDEX idx_txn_ts ON txns(ts)');
+        await d.execute(
+            'CREATE TABLE budgets(category TEXT PRIMARY KEY, lim REAL NOT NULL)');
+        await d.execute('''
+CREATE TABLE bills(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  amount REAL NOT NULL,
+  due INTEGER NOT NULL,
+  paid INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual',
+  hash TEXT UNIQUE
+)''');
+        await d.execute('''
+CREATE TABLE subs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  amount REAL NOT NULL,
+  day INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+)''');
+        await d.execute(
+            'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)');
+        await d.execute(
+            'CREATE TABLE rules(merchant TEXT PRIMARY KEY, category TEXT NOT NULL)');
+      },
+    );
+  }
+
+  // ---- transactions ----
+  static Future<bool> addTxn(Txn t,
+      {bool dedupe = false, bool notify = true}) async {
+    final d = await db;
+    if (dedupe) {
+      final rows = await d.query(
+        'txns',
+        where:
+            "amount = ? AND expense = ? AND source IN ('sms','notif') AND source != ? AND ts BETWEEN ? AND ?",
+        whereArgs: [
+          t.amount,
+          t.expense ? 1 : 0,
+          t.source,
+          t.ts - 600000,
+          t.ts + 600000
+        ],
+        limit: 1,
+      );
+      if (rows.isNotEmpty) return false;
+    }
+    final id = await d.insert('txns', t.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+    if (id > 0 && notify) bump();
+    return id > 0;
+  }
+
+  static Future<void> updateTxn(Txn t) async {
+    final d = await db;
+    await d.update('txns', t.toMap(), where: 'id = ?', whereArgs: [t.id]);
+    bump();
+  }
+
+  static Future<void> deleteTxn(int id) async {
+    final d = await db;
+    await d.delete('txns', where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  static Future<List<Txn>> txnsBetween(int from, int to) async {
+    final d = await db;
+    final rows = await d.query('txns',
+        where: 'ts >= ? AND ts < ?',
+        whereArgs: [from, to],
+        orderBy: 'ts DESC');
+    return rows.map(Txn.fromMap).toList();
+  }
+
+  static Future<List<Txn>> allTxns() async {
+    final d = await db;
+    final rows = await d.query('txns', orderBy: 'ts DESC');
+    return rows.map(Txn.fromMap).toList();
+  }
+
+  // ---- budgets ----
+  static Future<Map<String, double>> budgets() async {
+    final d = await db;
+    final rows = await d.query('budgets');
+    return {
+      for (final r in rows) r['category'] as String: (r['lim'] as num).toDouble()
+    };
+  }
+
+  static Future<void> setBudget(String category, double limit) async {
+    final d = await db;
+    if (limit <= 0) {
+      await d.delete('budgets', where: 'category = ?', whereArgs: [category]);
+    } else {
+      await d.insert('budgets', {'category': category, 'lim': limit},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+    bump();
+  }
+
+  // ---- bills ----
+  static Future<List<Bill>> bills() async {
+    final d = await db;
+    final rows = await d.query('bills', orderBy: 'paid ASC, due ASC');
+    return rows.map(Bill.fromMap).toList();
+  }
+
+  static Future<bool> addBill(Bill b, {bool notify = true}) async {
+    final d = await db;
+    final id = await d.insert('bills', b.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+    if (id > 0 && notify) bump();
+    return id > 0;
+  }
+
+  static Future<void> setBillPaid(int id, bool paid) async {
+    final d = await db;
+    await d.update('bills', {'paid': paid ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  static Future<void> deleteBill(int id) async {
+    final d = await db;
+    await d.delete('bills', where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  // ---- subscriptions ----
+  static Future<List<Sub>> subs() async {
+    final d = await db;
+    final rows = await d.query('subs', orderBy: 'active DESC, name ASC');
+    return rows.map(Sub.fromMap).toList();
+  }
+
+  static Future<void> addSub(Sub s) async {
+    final d = await db;
+    await d.insert('subs', s.toMap());
+    bump();
+  }
+
+  static Future<void> setSubActive(int id, bool active) async {
+    final d = await db;
+    await d.update('subs', {'active': active ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  static Future<void> deleteSub(int id) async {
+    final d = await db;
+    await d.delete('subs', where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  // ---- key/value + merchant rules ----
+  static Future<String?> getKv(String k) async {
+    final d = await db;
+    final rows = await d.query('kv', where: 'k = ?', whereArgs: [k], limit: 1);
+    return rows.isEmpty ? null : rows.first['v'] as String;
+  }
+
+  static Future<void> setKv(String k, String v) async {
+    final d = await db;
+    await d.insert('kv', {'k': k, 'v': v},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<String?> ruleFor(String merchantLower) async {
+    final d = await db;
+    final rows = await d.query('rules',
+        where: 'merchant = ?', whereArgs: [merchantLower], limit: 1);
+    return rows.isEmpty ? null : rows.first['category'] as String;
+  }
+
+  static Future<void> setRule(String merchantLower, String category) async {
+    final d = await db;
+    await d.insert('rules', {'merchant': merchantLower, 'category': category},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<void> wipe() async {
+    final d = await db;
+    for (final t in ['txns', 'budgets', 'bills', 'subs', 'rules']) {
+      await d.delete(t);
+    }
+    await d.delete('kv', where: "k = 'smsSince'");
+    bump();
+  }
+}

@@ -1,0 +1,58 @@
+name: Build FinTrack APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate the Android project shell
+        run: |
+          flutter create --org com.fintrack.tracker --project-name fintrack \
+            --platforms=android --no-pub build_app
+          grep -rn "com.fintrack.tracker.fintrack" build_app/android/app/build.gradle* \
+            || (echo "Unexpected application id" && exit 1)
+
+      - name: Apply FinTrack sources
+        run: |
+          rm -rf build_app/lib build_app/test
+          cp -r lib build_app/lib
+          cp pubspec.yaml build_app/pubspec.yaml
+          SRC=build_app/android/app/src/main
+          cp android_overlay/AndroidManifest.xml $SRC/AndroidManifest.xml
+          mkdir -p $SRC/kotlin/com/fintrack/tracker/fintrack
+          cp android_overlay/kotlin/com/fintrack/tracker/fintrack/*.kt \
+             $SRC/kotlin/com/fintrack/tracker/fintrack/
+          cp -r android_overlay/res/* $SRC/res/
+          ls -R $SRC/kotlin
+
+      - name: Analyze
+        working-directory: build_app
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Build release APK
+        working-directory: build_app
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FinTrack-apk
+          path: build_app/build/app/outputs/flutter-apk/app-release.apk
