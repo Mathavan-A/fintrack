@@ -22,6 +22,36 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
   String query = '';
   int mode = 0; // 0 all, 1 spent, 2 income
   String source = 'all';
+  String? category;
+  String preset = 'all'; // all | month | last | d30 | custom
+  DateTime? from;
+  DateTime? to; // exclusive
+
+  @override
+  void initState() {
+    super.initState();
+    pendingFilter.addListener(_applyPending);
+  }
+
+  @override
+  void dispose() {
+    pendingFilter.removeListener(_applyPending);
+    super.dispose();
+  }
+
+  void _applyPending() {
+    final f = pendingFilter.value;
+    if (f == null) return;
+    pendingFilter.value = null;
+    setState(() {
+      category = f.category;
+      from = f.from;
+      to = f.to;
+      preset = f.from == null ? 'all' : 'custom';
+      mode = 0;
+      query = '';
+    });
+  }
 
   @override
   Future<void> load() async {
@@ -30,18 +60,97 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
     setState(() => all = r);
   }
 
+  void _setPreset(String p) {
+    final now = DateTime.now();
+    setState(() {
+      preset = p;
+      if (p == 'all') {
+        from = null;
+        to = null;
+      } else if (p == 'month') {
+        from = DateTime(now.year, now.month);
+        to = DateTime(now.year, now.month + 1);
+      } else if (p == 'last') {
+        from = DateTime(now.year, now.month - 1);
+        to = DateTime(now.year, now.month);
+      } else if (p == 'd30') {
+        from = DateTime(now.year, now.month, now.day - 29);
+        to = DateTime(now.year, now.month, now.day + 1);
+      }
+    });
+  }
+
+  Future<void> _pickRange() async {
+    final now = DateTime.now();
+    final r = await showDateRangePicker(
+      context: context,
+      firstDate: DateTime(2015),
+      lastDate: DateTime(now.year, now.month, now.day + 1),
+      initialDateRange: (from != null && to != null)
+          ? DateTimeRange(
+              start: from!, end: to!.subtract(const Duration(days: 1)))
+          : null,
+      helpText: 'Show transactions from … to …',
+    );
+    if (r == null || !mounted) return;
+    setState(() {
+      preset = 'custom';
+      from = DateTime(r.start.year, r.start.month, r.start.day);
+      to = DateTime(r.end.year, r.end.month, r.end.day + 1);
+    });
+  }
+
+  Future<void> _delete(Txn t) async {
+    await Db.deleteTxn(t.id!);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Deleted ${t.merchant}'),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () {
+            t.id = null;
+            Db.addTxn(t);
+          },
+        ),
+      ));
+  }
+
+  String _rangeLabel() {
+    if (from == null || to == null) return 'Pick dates';
+    final end = to!.subtract(const Duration(days: 1));
+    return '${dateStr(from!.millisecondsSinceEpoch)} – ${dateStr(end.millisecondsSinceEpoch)}';
+  }
+
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
     final q = query.trim().toLowerCase();
+    final fromMs = from?.millisecondsSinceEpoch;
+    final toMs = to?.millisecondsSinceEpoch;
     final list = all.where((t) {
       if (mode == 1 && !t.expense) return false;
       if (mode == 2 && t.expense) return false;
       if (source != 'all' && t.source != source) return false;
+      if (category != null && t.category != category) return false;
+      if (fromMs != null && t.ts < fromMs) return false;
+      if (toMs != null && t.ts >= toMs) return false;
       if (q.isEmpty) return true;
       return t.merchant.toLowerCase().contains(q) ||
           t.category.toLowerCase().contains(q) ||
           t.note.toLowerCase().contains(q);
     }).toList();
+
+    double spent = 0, income = 0;
+    for (final t in list) {
+      if (!t.counts) continue;
+      if (t.expense) {
+        spent += t.amount;
+      } else {
+        income += t.amount;
+      }
+    }
 
     final items = <Widget>[];
     String? lastDay;
@@ -49,19 +158,41 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
       final d = dayLabel(t.ts);
       if (d != lastDay) {
         items.add(Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 4),
+          padding: const EdgeInsets.fromLTRB(20, 14, 16, 4),
           child: Text(d,
               style: TextStyle(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   color: Theme.of(context).colorScheme.primary)),
         ));
         lastDay = d;
       }
-      items.add(TxnTile(t: t, onTap: () => openTxn(context, t)));
+      items.add(Dismissible(
+        key: ValueKey('t${t.id}'),
+        direction: DismissDirection.endToStart,
+        background: Container(
+          color: cs.errorContainer,
+          alignment: Alignment.centerRight,
+          padding: const EdgeInsets.only(right: 24),
+          child: Icon(Icons.delete, color: cs.error),
+        ),
+        onDismissed: (_) => _delete(t),
+        child: TxnTile(t: t, onTap: () => openTxn(context, t)),
+      ));
+    }
+
+    Widget chip(String label, String value, {VoidCallback? onTap}) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: ChoiceChip(
+          label: Text(label),
+          selected: preset == value,
+          onSelected: (_) => onTap != null ? onTap() : _setPreset(value),
+        ),
+      );
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Transactions')),
+      appBar: AppBar(title: const Text('Activity')),
       floatingActionButton: FloatingActionButton.extended(
         heroTag: null,
         onPressed: () => openTxn(context),
@@ -71,25 +202,81 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
             child: TextField(
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search),
                 hintText: 'Search merchant, category, note',
                 border: OutlineInputBorder(
-                    borderRadius: BorderRadius.all(Radius.circular(28))),
+                    borderRadius: BorderRadius.circular(28),
+                    borderSide: BorderSide.none),
+                filled: true,
+                fillColor: cs.surfaceContainerHighest.withAlpha(120),
                 isDense: true,
               ),
               onChanged: (v) => setState(() => query = v),
             ),
           ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                chip('All time', 'all'),
+                chip('This month', 'month'),
+                chip('Last month', 'last'),
+                chip('Last 30 days', 'd30'),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    avatar: const Icon(Icons.date_range, size: 18),
+                    label: Text(preset == 'custom' ? _rangeLabel() : 'Pick dates'),
+                    selected: preset == 'custom',
+                    onSelected: (_) => _pickRange(),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Category',
+                  onSelected: (v) =>
+                      setState(() => category = v == '__all__' ? null : v),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem<String>(
+                        value: '__all__', child: Text('All categories')),
+                    for (final c in allCats)
+                      PopupMenuItem<String>(
+                        value: c.name,
+                        child: Row(children: [
+                          Icon(c.icon, color: c.color, size: 18),
+                          const SizedBox(width: 10),
+                          Text(c.name),
+                        ]),
+                      ),
+                  ],
+                  child: Chip(
+                    avatar: Icon(
+                        category == null ? Icons.category : catOf(category!).icon,
+                        size: 18),
+                    label: Text(category ?? 'Category'),
+                    deleteIcon: category == null
+                        ? null
+                        : const Icon(Icons.close, size: 16),
+                    onDeleted: category == null
+                        ? null
+                        : () => setState(() => category = null),
+                  ),
+                ),
+              ],
+            ),
+          ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Row(
               children: [
                 Expanded(
                   child: SegmentedButton<int>(
                     showSelectedIcon: false,
+                    style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact),
                     segments: const [
                       ButtonSegment(value: 0, label: Text('All')),
                       ButtonSegment(value: 1, label: Text('Spent')),
@@ -102,9 +289,7 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
                 const SizedBox(width: 8),
                 PopupMenuButton<String>(
                   icon: Icon(Icons.filter_list,
-                      color: source == 'all'
-                          ? null
-                          : Theme.of(context).colorScheme.primary),
+                      color: source == 'all' ? null : cs.primary),
                   tooltip: 'Source',
                   onSelected: (v) => setState(() => source = v),
                   itemBuilder: (_) => const [
@@ -118,13 +303,29 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
               ],
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+            child: Row(
+              children: [
+                Text('${list.length} entries',
+                    style: TextStyle(color: cs.onSurfaceVariant)),
+                const Spacer(),
+                Text('Spent ${money(spent)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(width: 12),
+                Text('Income ${money(income)}',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w700, color: Color(0xFF2E7D32))),
+              ],
+            ),
+          ),
           Expanded(
             child: list.isEmpty
                 ? const SingleChildScrollView(
                     child: EmptyState(
                         icon: Icons.receipt_long,
                         text:
-                            'No transactions yet.\nTap Add for a cash expense, or enable SMS / notification tracking in Settings.'))
+                            'Nothing matches these filters.\nTry a different date range or tap Add for a cash expense.'))
                 : ListView(
                     padding: const EdgeInsets.only(bottom: 90),
                     children: items),
@@ -204,9 +405,7 @@ class _TxnEditPageState extends State<TxnEditPage> {
     }
     var m = merchant.text.trim();
     if (m.isEmpty) m = expense ? 'Cash expense' : 'Income';
-    final cat = expense
-        ? (category == 'Income' || category == 'Refund' ? 'Others' : category)
-        : (category == 'Refund' ? 'Refund' : 'Income');
+    final cat = category;
     final old = widget.txn;
     if (old == null) {
       await Db.addTxn(Txn(
@@ -238,11 +437,9 @@ class _TxnEditPageState extends State<TxnEditPage> {
 
   @override
   Widget build(BuildContext context) {
-    final cats = expense
-        ? expenseCats
-        : allCats.where((c) => c.name == 'Income' || c.name == 'Refund').toList();
+    final cats = editCats(expense);
     if (!cats.any((c) => c.name == category)) {
-      category = cats.first.name == 'Income' && !expense ? 'Income' : 'Others';
+      category = expense ? 'Others' : 'Income';
     }
     return Scaffold(
       appBar: AppBar(

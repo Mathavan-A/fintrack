@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'db.dart';
+import 'donut_chart.dart';
 import 'native.dart';
 import 'txn_pages.dart';
 import 'util.dart';
@@ -8,7 +9,8 @@ import 'widgets.dart';
 
 class HomePage extends StatefulWidget {
   final VoidCallback onSeeAll;
-  const HomePage({super.key, required this.onSeeAll});
+  final VoidCallback onOpenBills;
+  const HomePage({super.key, required this.onSeeAll, required this.onOpenBills});
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -18,7 +20,9 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
   List<Txn> txns = [];
   List<Bill> bills = [];
   Map<String, double> budgets = {};
+  bool showBills = true;
   bool syncing = false;
+  String? selected;
 
   @override
   Future<void> load() async {
@@ -27,16 +31,21 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     final t = await Db.txnsBetween(from, to);
     final b = await Db.bills();
     final bu = await Db.budgets();
+    final sb = (await Db.getKv('showBills')) != '0';
     if (!mounted) return;
     setState(() {
       txns = t;
       bills = b;
       budgets = bu;
+      showBills = sb;
     });
   }
 
   void _shift(int delta) {
-    setState(() => month = DateTime(month.year, month.month + delta));
+    setState(() {
+      month = DateTime(month.year, month.month + delta);
+      selected = null;
+    });
     load();
   }
 
@@ -48,13 +57,33 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     snack(context, n > 0 ? '$n new item(s) found' : 'Nothing new');
   }
 
+  void _viewCategory(String cat) {
+    pendingFilter.value = TxnFilter(
+      category: cat,
+      from: month,
+      to: DateTime(month.year, month.month + 1),
+    );
+    widget.onSeeAll();
+  }
+
+  Future<void> _hideBills() async {
+    await Db.setKv('showBills', '0');
+    if (!mounted) return;
+    setState(() => showBills = false);
+    snack(context, 'Bills hidden from Home. Turn them back on in Settings.');
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    double spent = 0, income = 0;
+    double spent = 0, income = 0, moved = 0;
     final byCat = <String, double>{};
     final byMerchant = <String, double>{};
     for (final t in txns) {
+      if (!t.counts) {
+        moved += t.amount;
+        continue;
+      }
       if (t.expense) {
         spent += t.amount;
         byCat[t.category] = (byCat[t.category] ?? 0) + t.amount;
@@ -67,11 +96,14 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
       ..sort((a, b) => b.value.compareTo(a.value));
     final merchants = byMerchant.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+    if (selected != null && !byCat.containsKey(selected)) selected = null;
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final soon = now + 14 * 86400000;
-    final dueBills =
-        bills.where((b) => !b.paid && b.due <= soon).take(4).toList();
+    final dueBills = bills
+        .where((b) => !b.paid && !b.hidden && b.due <= soon)
+        .take(4)
+        .toList();
 
     double totalBudget = 0, budgetSpent = 0;
     budgets.forEach((c, l) {
@@ -79,9 +111,12 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
       budgetSpent += byCat[c] ?? 0;
     });
 
+    final selAmount = selected == null ? 0.0 : (byCat[selected] ?? 0);
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('FinTrack'),
+        title: const Text('FinTrack',
+            style: TextStyle(fontWeight: FontWeight.w800)),
         actions: [
           syncing
               ? const Padding(
@@ -100,11 +135,12 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
         heroTag: null,
         onPressed: () => openTxn(context),
         icon: const Icon(Icons.add),
-        label: const Text('Cash expense'),
+        label: const Text('Add expense'),
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 96),
         children: [
+          // ---- month switcher
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -112,137 +148,321 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
                   icon: const Icon(Icons.chevron_left),
                   onPressed: () => _shift(-1)),
               Text(monthStr(month),
-                  style: Theme.of(context).textTheme.titleMedium),
+                  style: Theme.of(context)
+                      .textTheme
+                      .titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700)),
               IconButton(
                   icon: const Icon(Icons.chevron_right),
                   onPressed: () => _shift(1)),
             ],
           ),
-          Card(
-            margin: const EdgeInsets.symmetric(horizontal: 16),
-            color: cs.primaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Spent this month',
-                      style: TextStyle(color: cs.onPrimaryContainer)),
-                  const SizedBox(height: 4),
-                  Text(money(spent),
-                      style: Theme.of(context).textTheme.displaySmall?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          color: cs.onPrimaryContainer)),
+          // ---- summary
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(24),
+              gradient: const LinearGradient(
+                colors: [Color(0xFF0F9D7A), Color(0xFF0B6E8F)],
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+              ),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x330F9D7A),
+                    blurRadius: 16,
+                    offset: Offset(0, 6))
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Spent this month',
+                    style: TextStyle(color: Colors.white70)),
+                const SizedBox(height: 4),
+                Text(money(spent),
+                    style: const TextStyle(
+                        fontSize: 36,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white)),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    _stat(Icons.south_west, 'Income', money(income)),
+                    _stat(Icons.savings_outlined, 'Saved',
+                        money(income - spent)),
+                    _stat(Icons.receipt_long, 'Entries', '${txns.length}'),
+                  ],
+                ),
+                if (moved > 0) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                      '${money(moved)} moved between your own accounts is not counted',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12)),
+                ],
+                if (totalBudget > 0) ...[
                   const SizedBox(height: 14),
-                  Row(
+                  Text(
+                      'Budget: ${money(budgetSpent)} of ${money(totalBudget)}',
+                      style: const TextStyle(color: Colors.white)),
+                  const SizedBox(height: 6),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: LinearProgressIndicator(
+                      value: (budgetSpent / totalBudget)
+                          .clamp(0.0, 1.0)
+                          .toDouble(),
+                      minHeight: 8,
+                      color: budgetSpent > totalBudget
+                          ? const Color(0xFFFFAB91)
+                          : Colors.white,
+                      backgroundColor: Colors.white24,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // ---- donut chart
+          const SectionTitle('Where your money went'),
+          AppCard(
+            child: cats.isEmpty
+                ? const EmptyState(
+                    icon: Icons.donut_large,
+                    text: 'No spending recorded for this month yet.')
+                : Column(
                     children: [
-                      _stat('Income', money(income), cs.onPrimaryContainer),
-                      _stat('Net', money(income - spent), cs.onPrimaryContainer),
-                      _stat('Transactions', '${txns.length}',
-                          cs.onPrimaryContainer),
+                      Center(
+                        child: DonutChart(
+                          data: cats,
+                          total: spent,
+                          selected: selected,
+                          onSelect: (c) => setState(
+                              () => selected = (c == selected) ? null : c),
+                          centerTop: selected ?? 'Total spent',
+                          centerMain: money(selected == null ? spent : selAmount),
+                          centerBottom: selected == null
+                              ? 'Tap a colour for details'
+                              : '${(selAmount / spent * 100).toStringAsFixed(0)}% of spending',
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final e in cats)
+                            ChoiceChip(
+                              avatar: CircleAvatar(
+                                  radius: 6,
+                                  backgroundColor: catOf(e.key).color),
+                              label: Text(e.key,
+                                  style: const TextStyle(fontSize: 12)),
+                              selected: selected == e.key,
+                              onSelected: (_) => setState(() =>
+                                  selected = selected == e.key ? null : e.key),
+                              visualDensity: VisualDensity.compact,
+                            ),
+                        ],
+                      ),
+                      if (selected != null) ...[
+                        const SizedBox(height: 10),
+                        FilledButton.tonalIcon(
+                          onPressed: () => _viewCategory(selected!),
+                          icon: const Icon(Icons.list_alt),
+                          label: Text('See $selected transactions'),
+                        ),
+                      ],
                     ],
                   ),
-                  if (totalBudget > 0) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                        'Budget: ${money(budgetSpent)} of ${money(totalBudget)}',
-                        style: TextStyle(color: cs.onPrimaryContainer)),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: (budgetSpent / totalBudget).clamp(0.0, 1.0).toDouble(),
-                      minHeight: 8,
-                      borderRadius: BorderRadius.circular(8),
+          ),
+
+          // ---- category cards
+          if (cats.isNotEmpty) ...[
+            const SectionTitle('By category'),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final w = (box.maxWidth - 12) / 2;
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: [
+                      for (final e in cats)
+                        SizedBox(
+                          width: w,
+                          child: _catCard(e.key, e.value, spent),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
+
+          // ---- bills (can be hidden)
+          if (showBills && dueBills.isNotEmpty) ...[
+            SectionTitle('Upcoming bills',
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                        onPressed: widget.onOpenBills,
+                        child: const Text('Open')),
+                    IconButton(
+                      tooltip: 'Hide bills from Home',
+                      icon: const Icon(Icons.visibility_off_outlined),
+                      onPressed: _hideBills,
                     ),
                   ],
+                )),
+            for (final b in dueBills)
+              AppCard(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                margin: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+                onTap: widget.onOpenBills,
+                child: ListTile(
+                  dense: true,
+                  leading: CircleAvatar(
+                    backgroundColor:
+                        b.due < now ? cs.errorContainer : cs.secondaryContainer,
+                    child: Icon(Icons.receipt_long,
+                        color: b.due < now ? cs.error : cs.secondary),
+                  ),
+                  title: Text(b.name),
+                  subtitle: Text(b.due < now
+                      ? 'Overdue since ${dateStr(b.due)}'
+                      : 'Due ${dateStr(b.due)}'),
+                  trailing: Text(money(b.amount),
+                      style: const TextStyle(fontWeight: FontWeight.w700)),
+                ),
+              ),
+          ],
+
+          if (merchants.isNotEmpty) ...[
+            const SectionTitle('Top merchants'),
+            AppCard(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                children: [
+                  for (final e in merchants.take(5))
+                    ListTile(
+                      dense: true,
+                      title: Text(e.key,
+                          maxLines: 1, overflow: TextOverflow.ellipsis),
+                      trailing: Text(money(e.value),
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
+                    ),
                 ],
               ),
             ),
-          ),
-          if (dueBills.isNotEmpty) ...[
-            const SectionTitle('Bills due soon'),
-            for (final b in dueBills)
-              ListTile(
-                leading: CircleAvatar(
-                  backgroundColor: (b.due < now ? cs.errorContainer : cs.secondaryContainer),
-                  child: Icon(Icons.receipt_long,
-                      color: b.due < now ? cs.error : cs.secondary),
-                ),
-                title: Text(b.name),
-                subtitle: Text(b.due < now
-                    ? 'Overdue since ${dateStr(b.due)}'
-                    : 'Due ${dateStr(b.due)}'),
-                trailing: Text(money(b.amount),
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-              ),
           ],
-          const SectionTitle('Spending by category'),
-          if (cats.isEmpty)
-            const EmptyState(
-                icon: Icons.pie_chart_outline,
-                text: 'No spending recorded for this month yet.')
-          else
-            for (final e in cats.take(8))
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Icon(catOf(e.key).icon,
-                            size: 18, color: catOf(e.key).color),
-                        const SizedBox(width: 8),
-                        Expanded(child: Text(e.key)),
-                        Text(money(e.value),
-                            style:
-                                const TextStyle(fontWeight: FontWeight.w600)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    LinearProgressIndicator(
-                      value: spent == 0 ? 0 : e.value / spent,
-                      minHeight: 6,
-                      color: catOf(e.key).color,
-                      backgroundColor: catOf(e.key).color.withAlpha(35),
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                  ],
-                ),
-              ),
-          if (merchants.isNotEmpty) ...[
-            const SectionTitle('Top merchants'),
-            for (final e in merchants.take(5))
-              ListTile(
-                dense: true,
-                title: Text(e.key, maxLines: 1, overflow: TextOverflow.ellipsis),
-                trailing: Text(money(e.value),
-                    style: const TextStyle(fontWeight: FontWeight.w600)),
-              ),
-          ],
+
           SectionTitle('Recent',
               trailing: TextButton(
                   onPressed: widget.onSeeAll, child: const Text('See all'))),
           if (txns.isEmpty)
             const EmptyState(
                 icon: Icons.receipt_long,
-                text: 'Nothing here yet. Add a cash expense or enable SMS tracking in Settings.')
+                text:
+                    'Nothing here yet. Add a cash expense or enable SMS tracking in Settings.')
           else
-            for (final t in txns.take(6))
-              TxnTile(t: t, onTap: () => openTxn(context, t)),
+            AppCard(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Column(
+                children: [
+                  for (final t in txns.take(6))
+                    TxnTile(t: t, onTap: () => openTxn(context, t)),
+                ],
+              ),
+            ),
         ],
       ),
     );
   }
 
-  Widget _stat(String label, String value, Color color) {
+  Widget _catCard(String name, double value, double total) {
+    final c = catOf(name);
+    final pct = total <= 0 ? 0.0 : value / total;
+    final isSel = selected == name;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => _viewCategory(name),
+        onLongPress: () => setState(() => selected = isSel ? null : name),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            color: c.color.withAlpha(isSel ? 60 : 28),
+            border: Border.all(
+                color: isSel ? c.color : Colors.transparent, width: 1.5),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 16,
+                    backgroundColor: c.color,
+                    child: Icon(c.icon, size: 18, color: Colors.white),
+                  ),
+                  const Spacer(),
+                  Text('${(pct * 100).toStringAsFixed(0)}%',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w700, color: c.color)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Text(name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13)),
+              const SizedBox(height: 2),
+              Text(money(value),
+                  style: const TextStyle(
+                      fontSize: 18, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: pct.clamp(0.0, 1.0).toDouble(),
+                  minHeight: 5,
+                  color: c.color,
+                  backgroundColor: c.color.withAlpha(40),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _stat(IconData icon, String label, String value) {
     return Expanded(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: color.withAlpha(190))),
+          Row(children: [
+            Icon(icon, size: 13, color: Colors.white70),
+            const SizedBox(width: 4),
+            Text(label,
+                style: const TextStyle(fontSize: 12, color: Colors.white70)),
+          ]),
           const SizedBox(height: 2),
           Text(value,
-              style: TextStyle(fontWeight: FontWeight.w600, color: color)),
+              style: const TextStyle(
+                  fontWeight: FontWeight.w700, color: Colors.white)),
         ],
       ),
     );

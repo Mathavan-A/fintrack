@@ -87,3 +87,39 @@ class EmptyState extends StatelessWidget {
     );
   }
 }
+
+/// Rounded white card (dark surface in dark theme) used across the app.
+class AppCard extends StatelessWidget {
+  final Widget child;
+  final EdgeInsets padding;
+  final EdgeInsets margin;
+  final VoidCallback? onTap;
+  const AppCard({
+    super.key,
+    required this.child,
+    this.padding = const EdgeInsets.all(16),
+    this.margin = const EdgeInsets.fromLTRB(16, 6, 16, 6),
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: margin,
+      child: Material(
+        color: dark ? cs.surfaceContainerHigh : Colors.white,
+        elevation: dark ? 0 : 1.5,
+        shadowColor: Colors.black26,
+        surfaceTintColor: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Padding(padding: padding, child: child),
+        ),
+      ),
+    );
+  }
+}

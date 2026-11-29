@@ -23,7 +23,7 @@ class _BudgetPageState extends State<BudgetPage> with Reloader<BudgetPage> {
     final b = await Db.budgets();
     final s = <String, double>{};
     for (final x in t) {
-      if (x.expense) s[x.category] = (s[x.category] ?? 0) + x.amount;
+      if (x.expense && x.counts) s[x.category] = (s[x.category] ?? 0) + x.amount;
     }
     if (!mounted) return;
     setState(() {

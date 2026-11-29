@@ -2,23 +2,36 @@ import 'package:flutter/services.dart';
 
 import 'db.dart';
 import 'parser.dart';
+import 'transfers.dart';
 
-/// Bridge to the Kotlin side (SMS inbox, SMS receiver queue, notification queue).
+/// Bridge to the Kotlin side (SMS inbox, queues, reminders).
 class Native {
   static const MethodChannel _ch = MethodChannel('fintrack/native');
 
   static Future<Map<String, bool>> status() async {
     try {
       final r = await _ch.invokeMapMethod<String, dynamic>('status');
-      return {'sms': r?['sms'] == true, 'notif': r?['notif'] == true};
+      return {
+        'sms': r?['sms'] == true,
+        'notif': r?['notif'] == true,
+        'post': r?['post'] == true,
+      };
     } catch (_) {
-      return {'sms': false, 'notif': false};
+      return {'sms': false, 'notif': false, 'post': false};
     }
   }
 
   static Future<bool> requestSms() async {
     try {
       return (await _ch.invokeMethod<bool>('requestSms')) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> requestNotifPermission() async {
+    try {
+      return (await _ch.invokeMethod<bool>('requestNotifPermission')) ?? false;
     } catch (_) {
       return false;
     }
@@ -53,6 +66,19 @@ class Native {
       await _ch.invokeMethod('openAppSettings');
     } catch (_) {}
   }
+
+  /// [json] is a JSON array of {id, ts, title, body}.
+  static Future<void> scheduleReminders(String json) async {
+    try {
+      await _ch.invokeMethod('scheduleReminders', {'json': json});
+    } catch (_) {}
+  }
+
+  static Future<void> testReminder() async {
+    try {
+      await _ch.invokeMethod('testReminder');
+    } catch (_) {}
+  }
 }
 
 /// Pulls new SMS / notifications from the native side, parses and stores them.
@@ -68,9 +94,10 @@ class Sync {
     try {
       final smsOn = (await Db.getKv('smsOn')) != '0';
       final notifOn = (await Db.getKv('notifOn')) != '0';
+      final names = Transfers.parseNames(await Db.getKv('selfNames'));
 
       for (final m in await Native.drain()) {
-        added += await _ingest(m, smsOn, notifOn);
+        added += await _ingest(m, smsOn, notifOn, names);
       }
 
       if (smsOn && (await Native.status())['sms'] == true) {
@@ -84,11 +111,12 @@ class Sync {
         }
         if (since != null) {
           for (final m in await Native.readInbox(since)) {
-            added += await _ingest(m, smsOn, notifOn);
+            added += await _ingest(m, smsOn, notifOn, names);
           }
           await Db.setKv('smsSince', '${now - 60000}');
         }
       }
+      if (added > 0) await Transfers.pair();
     } catch (_) {
       // Never crash the UI because of a bad message.
     } finally {
@@ -98,8 +126,8 @@ class Sync {
     return added;
   }
 
-  static Future<int> _ingest(
-      Map<String, dynamic> m, bool smsOn, bool notifOn) async {
+  static Future<int> _ingest(Map<String, dynamic> m, bool smsOn, bool notifOn,
+      List<String> names) async {
     final src = (m['src'] as String?) ?? 'sms';
     if (src == 'sms' && !smsOn) return 0;
     if (src == 'notif' && !notifOn) return 0;
@@ -133,6 +161,7 @@ class Sync {
     var cat = p.category;
     final rule = await Db.ruleFor(p.merchant.toLowerCase());
     if (rule != null) cat = rule;
+    if (Transfers.matchesName(p.merchant, names)) cat = selfCat;
 
     final ok = await Db.addTxn(
       Txn(

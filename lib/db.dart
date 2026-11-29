@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+const String selfCat = 'Self Transfer';
+
 class Txn {
   int? id;
   double amount;
@@ -26,6 +28,9 @@ class Txn {
     this.account = '',
     this.hash,
   });
+
+  /// Own-account transfers are not real spending or income.
+  bool get counts => category != selfCat;
 
   Map<String, Object?> toMap() => {
         if (id != null) 'id': id,
@@ -62,6 +67,8 @@ class Bill {
   bool paid;
   String source;
   String? hash;
+  bool remind;
+  bool hidden;
 
   Bill({
     this.id,
@@ -71,10 +78,14 @@ class Bill {
     this.paid = false,
     this.source = 'manual',
     this.hash,
+    this.remind = true,
+    this.hidden = false,
   });
 
   Map<String, Object?> toMap() => {
         if (id != null) 'id': id,
+        'remind': remind ? 1 : 0,
+        'hidden': hidden ? 1 : 0,
         'name': name,
         'amount': amount,
         'due': due,
@@ -91,6 +102,8 @@ class Bill {
         paid: (m['paid'] as int) == 1,
         source: m['source'] as String,
         hash: m['hash'] as String?,
+        remind: ((m['remind'] as int?) ?? 1) == 1,
+        hidden: ((m['hidden'] as int?) ?? 0) == 1,
       );
 }
 
@@ -100,6 +113,7 @@ class Sub {
   double amount;
   int day; // day of month
   bool active;
+  bool remind;
 
   Sub({
     this.id,
@@ -107,6 +121,7 @@ class Sub {
     required this.amount,
     required this.day,
     this.active = true,
+    this.remind = true,
   });
 
   Map<String, Object?> toMap() => {
@@ -115,6 +130,7 @@ class Sub {
         'amount': amount,
         'day': day,
         'active': active ? 1 : 0,
+        'remind': remind ? 1 : 0,
       };
 
   static Sub fromMap(Map<String, Object?> m) => Sub(
@@ -123,6 +139,7 @@ class Sub {
         amount: (m['amount'] as num).toDouble(),
         day: m['day'] as int,
         active: (m['active'] as int) == 1,
+        remind: ((m['remind'] as int?) ?? 1) == 1,
       );
 }
 
@@ -139,7 +156,17 @@ class Db {
     final path = p.join(await getDatabasesPath(), 'fintrack.db');
     return openDatabase(
       path,
-      version: 1,
+      version: 2,
+      onUpgrade: (d, oldV, newV) async {
+        if (oldV < 2) {
+          await d.execute(
+              'ALTER TABLE subs ADD COLUMN remind INTEGER NOT NULL DEFAULT 1');
+          await d.execute(
+              'ALTER TABLE bills ADD COLUMN remind INTEGER NOT NULL DEFAULT 1');
+          await d.execute(
+              'ALTER TABLE bills ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+        }
+      },
       onCreate: (d, v) async {
         await d.execute('''
 CREATE TABLE txns(
@@ -165,7 +192,9 @@ CREATE TABLE bills(
   due INTEGER NOT NULL,
   paid INTEGER NOT NULL DEFAULT 0,
   source TEXT NOT NULL DEFAULT 'manual',
-  hash TEXT UNIQUE
+  hash TEXT UNIQUE,
+  remind INTEGER NOT NULL DEFAULT 1,
+  hidden INTEGER NOT NULL DEFAULT 0
 )''');
         await d.execute('''
 CREATE TABLE subs(
@@ -173,7 +202,8 @@ CREATE TABLE subs(
   name TEXT NOT NULL,
   amount REAL NOT NULL,
   day INTEGER NOT NULL,
-  active INTEGER NOT NULL DEFAULT 1
+  active INTEGER NOT NULL DEFAULT 1,
+  remind INTEGER NOT NULL DEFAULT 1
 )''');
         await d.execute(
             'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)');
@@ -209,10 +239,10 @@ CREATE TABLE subs(
     return id > 0;
   }
 
-  static Future<void> updateTxn(Txn t) async {
+  static Future<void> updateTxn(Txn t, {bool notify = true}) async {
     final d = await db;
     await d.update('txns', t.toMap(), where: 'id = ?', whereArgs: [t.id]);
-    bump();
+    if (notify) bump();
   }
 
   static Future<void> deleteTxn(int id) async {
@@ -278,6 +308,20 @@ CREATE TABLE subs(
     bump();
   }
 
+  static Future<void> setBillHidden(int id, bool hidden) async {
+    final d = await db;
+    await d.update('bills', {'hidden': hidden ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  static Future<void> setBillRemind(int id, bool remind) async {
+    final d = await db;
+    await d.update('bills', {'remind': remind ? 1 : 0},
+        where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
   static Future<void> deleteBill(int id) async {
     final d = await db;
     await d.delete('bills', where: 'id = ?', whereArgs: [id]);
@@ -294,6 +338,12 @@ CREATE TABLE subs(
   static Future<void> addSub(Sub s) async {
     final d = await db;
     await d.insert('subs', s.toMap());
+    bump();
+  }
+
+  static Future<void> updateSub(Sub s) async {
+    final d = await db;
+    await d.update('subs', s.toMap(), where: 'id = ?', whereArgs: [s.id]);
     bump();
   }
 

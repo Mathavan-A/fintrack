@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.provider.Telephony
 import io.flutter.embedding.android.FlutterActivity
@@ -12,6 +13,13 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
+    private var pendingNotif: MethodChannel.Result? = null
+
+    private fun hasPost(): Boolean =
+        if (Build.VERSION.SDK_INT >= 33)
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+        else true
 
     private fun hasSms(): Boolean =
         checkSelfPermission(Manifest.permission.READ_SMS) ==
@@ -30,7 +38,13 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "status" ->
-                        result.success(mapOf("sms" to hasSms(), "notif" to notifEnabled()))
+                        result.success(
+                            mapOf(
+                                "sms" to hasSms(),
+                                "notif" to notifEnabled(),
+                                "post" to hasPost()
+                            )
+                        )
 
                     "requestSms" -> {
                         if (hasSms()) {
@@ -88,6 +102,35 @@ class MainActivity : FlutterActivity() {
                         }
                     }
 
+                    "requestNotifPermission" -> {
+                        if (hasPost()) {
+                            result.success(true)
+                        } else {
+                            pendingNotif?.success(false)
+                            pendingNotif = result
+                            requestPermissions(
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                102
+                            )
+                        }
+                    }
+
+                    "scheduleReminders" -> {
+                        val json = call.argument<String>("json") ?: "[]"
+                        ReminderScheduler.apply(this, json)
+                        result.success(true)
+                    }
+
+                    "testReminder" -> {
+                        ReminderScheduler.notifyNow(
+                            this,
+                            "FinTrack reminders work",
+                            "You will get alerts like this before your bills and subscriptions.",
+                            1
+                        )
+                        result.success(true)
+                    }
+
                     "drainPending" -> result.success(Store.drain(this))
 
                     "openNotifAccess" -> {
@@ -122,6 +165,10 @@ class MainActivity : FlutterActivity() {
         if (requestCode == 101) {
             pendingResult?.success(hasSms())
             pendingResult = null
+        }
+        if (requestCode == 102) {
+            pendingNotif?.success(hasPost())
+            pendingNotif = null
         }
     }
 }

@@ -55,10 +55,20 @@ const List<Cat> allCats = [
   Cat('Others', Icons.category, Color(0xFF757575)),
   Cat('Income', Icons.south_west, Color(0xFF2E7D32)),
   Cat('Refund', Icons.undo, Color(0xFF26A69A)),
+  Cat(selfCat, Icons.compare_arrows, Color(0xFF90A4AE)),
 ];
 
-List<Cat> get expenseCats =>
-    allCats.where((c) => c.name != 'Income' && c.name != 'Refund').toList();
+List<Cat> get expenseCats => allCats
+    .where((c) => c.name != 'Income' && c.name != 'Refund' && c.name != selfCat)
+    .toList();
+
+/// Categories offered when adding / editing a transaction.
+List<Cat> editCats(bool expense) => expense
+    ? [...expenseCats, catOf(selfCat)]
+    : allCats
+        .where((c) =>
+            c.name == 'Income' || c.name == 'Refund' || c.name == selfCat)
+        .toList();
 
 Cat catOf(String name) =>
     allCats.firstWhere((c) => c.name == name, orElse: () => allCats[14]);
@@ -105,4 +115,28 @@ Future<bool> confirm(BuildContext context, String title, String body,
     ),
   );
   return r ?? false;
+}
+
+/// Filter handed from the Home screen to the Activity screen.
+class TxnFilter {
+  final String? category;
+  final DateTime? from;
+  final DateTime? to; // exclusive
+  const TxnFilter({this.category, this.from, this.to});
+}
+
+final ValueNotifier<TxnFilter?> pendingFilter = ValueNotifier<TxnFilter?>(null);
+final ValueNotifier<ThemeMode> themeNotifier =
+    ValueNotifier<ThemeMode>(ThemeMode.light);
+final ValueNotifier<bool> onboardedNotifier = ValueNotifier<bool>(true);
+
+/// Next date (at 9 am) a monthly item with [day] of the month falls on.
+DateTime nextMonthly(int day, [DateTime? from]) {
+  final now = from ?? DateTime.now();
+  for (var m = 0; m < 3; m++) {
+    final last = DateTime(now.year, now.month + m + 1, 0).day;
+    final d = DateTime(now.year, now.month + m, day > last ? last : day, 9);
+    if (!d.isBefore(DateTime(now.year, now.month, now.day))) return d;
+  }
+  return now;
 }

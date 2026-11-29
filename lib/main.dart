@@ -2,15 +2,46 @@ import 'package:flutter/material.dart';
 
 import 'bills_page.dart';
 import 'budget_page.dart';
+import 'db.dart';
 import 'home_page.dart';
 import 'native.dart';
+import 'onboarding_page.dart';
+import 'reminders.dart';
 import 'settings_page.dart';
+import 'transfers.dart';
 import 'txn_pages.dart';
 import 'util.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  try {
+    final theme = await Db.getKv('theme');
+    themeNotifier.value = theme == 'dark'
+        ? ThemeMode.dark
+        : theme == 'system'
+            ? ThemeMode.system
+            : ThemeMode.light; // light is the default
+    onboardedNotifier.value = (await Db.getKv('onboarded')) == '1';
+  } catch (_) {
+    onboardedNotifier.value = true;
+  }
   runApp(const FinTrackApp());
+}
+
+ThemeData _buildTheme(Brightness b) {
+  const seed = Color(0xFF0F9D7A);
+  final light = b == Brightness.light;
+  return ThemeData(
+    useMaterial3: true,
+    colorScheme: ColorScheme.fromSeed(seedColor: seed, brightness: b),
+    scaffoldBackgroundColor: light ? const Color(0xFFF2F6F5) : null,
+    appBarTheme: const AppBarTheme(
+      backgroundColor: Colors.transparent,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+    ),
+  );
 }
 
 class FinTrackApp extends StatelessWidget {
@@ -18,20 +49,21 @@ class FinTrackApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF0F9D7A);
-    return MaterialApp(
-      title: 'FinTrack',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-          useMaterial3: true,
-          colorSchemeSeed: seed,
-          brightness: Brightness.light),
-      darkTheme: ThemeData(
-          useMaterial3: true,
-          colorSchemeSeed: seed,
-          brightness: Brightness.dark),
-      themeMode: ThemeMode.system,
-      home: const Shell(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: themeNotifier,
+      builder: (context, mode, _) => MaterialApp(
+        title: 'FinTrack',
+        debugShowCheckedModeBanner: false,
+        theme: _buildTheme(Brightness.light),
+        darkTheme: _buildTheme(Brightness.dark),
+        themeMode: mode,
+        home: ValueListenableBuilder<bool>(
+          valueListenable: onboardedNotifier,
+          builder: (context, done, _) => done
+              ? const Shell()
+              : OnboardingPage(onDone: () {}),
+        ),
+      ),
     );
   }
 }
@@ -44,18 +76,38 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int index = 0;
+  int _lastVersion = -1;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    pendingFilter.addListener(_onFilter);
+    Db.version.addListener(_onData);
     _sync();
   }
 
   @override
   void dispose() {
+    pendingFilter.removeListener(_onFilter);
+    Db.version.removeListener(_onData);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  // Jump to the Activity tab when a filter is handed over from Home.
+  void _onFilter() {
+    if (pendingFilter.value != null && index != 1) {
+      setState(() => index = 1);
+    }
+  }
+
+  // Keep reminder alarms in step with bills / subscriptions.
+  void _onData() {
+    final v = Db.version.value;
+    if (v == _lastVersion) return;
+    _lastVersion = v;
+    Reminders.sync();
   }
 
   @override
@@ -65,6 +117,9 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
 
   Future<void> _sync() async {
     final n = await Sync.run();
+    await Transfers.applyNames();
+    await Transfers.pair();
+    await Reminders.sync();
     if (n > 0 && mounted) {
       snack(context, '$n new transaction(s) captured');
     }
@@ -73,7 +128,10 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final pages = <Widget>[
-      HomePage(onSeeAll: () => setState(() => index = 1)),
+      HomePage(
+        onSeeAll: () => setState(() => index = 1),
+        onOpenBills: () => setState(() => index = 3),
+      ),
       const TxnListPage(),
       const BudgetPage(),
       const BillsPage(),

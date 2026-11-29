@@ -44,15 +44,36 @@ jobs:
           cp -r android_overlay/res/* $SRC/res/
           ls -R $SRC/kotlin
 
+      - name: Sign with the FinTrack key
+        run: python3 ci/patch_signing.py build_app/android/app
+
       - name: Analyze
         working-directory: build_app
         run: |
           flutter pub get
-          flutter analyze --no-fatal-infos --no-fatal-warnings
+          set +e
+          flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | tee analyze.txt
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            echo "::error title=analyze failed::$(grep -E 'error' analyze.txt | head -30 | sed ':a;N;$!ba;s/\n/%0A/g')"
+          fi
+          exit $code
 
       - name: Build release APK
         working-directory: build_app
-        run: flutter build apk --release
+        env:
+          KS_PATH: ${{ github.workspace }}/signing/fintrack.jks
+          KS_PASS: UEcfVnJWf4diWJgiz88ehWsZ
+        run: |
+          set +e
+          flutter build apk --release --target-platform android-arm64 \
+            --build-number=${{ github.run_number }} \
+            --build-name=1.1.${{ github.run_number }} 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            echo "::error title=build failed::$(tail -n 40 build.log | sed ':a;N;$!ba;s/\n/%0A/g')"
+          fi
+          exit $code
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
@@ -65,6 +86,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp build_app/build/app/outputs/flutter-apk/app-release.apk FinTrack.apk
-          gh release create "v1.0.${{ github.run_number }}" FinTrack.apk \
+          gh release create "v1.1.${{ github.run_number }}" FinTrack.apk \
             --title "FinTrack build ${{ github.run_number }}" \
             --notes "Release APK. Install on Android and follow the first-run steps in the README."

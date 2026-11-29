@@ -47,3 +47,10 @@ cp -r android_overlay/kotlin build_app/android/app/src/main/
 cp -r android_overlay/res/* build_app/android/app/src/main/res/
 cd build_app && flutter build apk --release
 ```
+
+
+## Notes on signing
+
+Release builds are signed with `signing/fintrack.jks` so every new version installs over the
+previous one and keeps your data. Keep this repository **private**: anyone with the key could
+sign an app that Android would accept as an update to FinTrack.

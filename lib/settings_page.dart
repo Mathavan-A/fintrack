@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 
 import 'db.dart';
 import 'native.dart';
+import 'onboarding_page.dart';
+import 'reminders.dart';
+import 'transfers.dart';
 import 'util.dart';
 import 'widgets.dart';
 
@@ -16,10 +19,16 @@ class _SettingsPageState extends State<SettingsPage>
     with WidgetsBindingObserver {
   bool smsGranted = false;
   bool notifGranted = false;
+  bool postGranted = false;
   bool smsOn = true;
   bool notifOn = true;
+  bool showBills = true;
+  bool remindOn = true;
+  int leadDays = 1;
+  int remindHour = 9;
   int importDays = 30;
   bool busy = false;
+  final TextEditingController names = TextEditingController();
 
   @override
   void initState() {
@@ -30,6 +39,7 @@ class _SettingsPageState extends State<SettingsPage>
 
   @override
   void dispose() {
+    names.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -43,12 +53,23 @@ class _SettingsPageState extends State<SettingsPage>
     final s = await Native.status();
     final so = (await Db.getKv('smsOn')) != '0';
     final no = (await Db.getKv('notifOn')) != '0';
+    final sb = (await Db.getKv('showBills')) != '0';
+    final ro = (await Db.getKv('remindOn')) != '0';
+    final ld = int.tryParse(await Db.getKv('leadDays') ?? '') ?? 1;
+    final rh = int.tryParse(await Db.getKv('remindHour') ?? '') ?? 9;
+    final nm = await Db.getKv('selfNames') ?? '';
     if (!mounted) return;
     setState(() {
       smsGranted = s['sms'] == true;
       notifGranted = s['notif'] == true;
+      postGranted = s['post'] == true;
       smsOn = so;
       notifOn = no;
+      showBills = sb;
+      remindOn = ro;
+      leadDays = ld;
+      remindHour = rh;
+      if (names.text.isEmpty) names.text = nm;
     });
   }
 
@@ -70,9 +91,23 @@ class _SettingsPageState extends State<SettingsPage>
     await _refresh();
   }
 
+  Future<void> _saveNames() async {
+    await Db.setKv('selfNames', names.text.trim());
+    final n = await Transfers.applyNames();
+    if (!mounted) return;
+    snack(context,
+        n > 0 ? 'Marked $n existing entries as your own transfers' : 'Saved');
+  }
+
+  Future<void> _setRemind(String key, String value) async {
+    await Db.setKv(key, value);
+    await Reminders.sync();
+  }
+
   Future<void> _exportCsv() async {
     final all = await Db.allTxns();
-    final b = StringBuffer('Date,Type,Amount,Merchant,Category,Account,Source,Note\n');
+    final b = StringBuffer(
+        'Date,Type,Amount,Merchant,Category,Account,Source,Note\n');
     String esc(String s) => '"${s.replaceAll('"', '""')}"';
     for (final t in all) {
       final d = DateTime.fromMillisecondsSinceEpoch(t.ts).toIso8601String();
@@ -103,6 +138,11 @@ class _SettingsPageState extends State<SettingsPage>
     snack(context, 'All data deleted');
   }
 
+  Future<void> _setTheme(ThemeMode m) async {
+    themeNotifier.value = m;
+    await Db.setKv('theme', m == ThemeMode.dark ? 'dark' : m == ThemeMode.system ? 'system' : 'light');
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -111,6 +151,146 @@ class _SettingsPageState extends State<SettingsPage>
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
+          // ---------------- appearance
+          const SectionTitle('Appearance'),
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Theme'),
+                const SizedBox(height: 8),
+                ValueListenableBuilder<ThemeMode>(
+                  valueListenable: themeNotifier,
+                  builder: (context, mode, _) => SegmentedButton<ThemeMode>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                          value: ThemeMode.light,
+                          icon: Icon(Icons.light_mode),
+                          label: Text('Light')),
+                      ButtonSegment(
+                          value: ThemeMode.dark,
+                          icon: Icon(Icons.dark_mode),
+                          label: Text('Dark')),
+                      ButtonSegment(
+                          value: ThemeMode.system,
+                          icon: Icon(Icons.phone_android),
+                          label: Text('System')),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (s) => _setTheme(s.first),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SwitchListTile(
+            title: const Text('Show upcoming bills on Home'),
+            value: showBills,
+            onChanged: (v) async {
+              await Db.setKv('showBills', v ? '1' : '0');
+              setState(() => showBills = v);
+              Db.bump();
+            },
+          ),
+
+          // ---------------- reminders
+          const SectionTitle('Reminders'),
+          SwitchListTile(
+            title: const Text('Remind me about bills & subscriptions'),
+            subtitle: const Text('Wi-Fi, mobile recharge, rent, EMI and more'),
+            value: remindOn,
+            onChanged: (v) async {
+              setState(() => remindOn = v);
+              await _setRemind('remindOn', v ? '1' : '0');
+            },
+          ),
+          if (remindOn) ...[
+            ListTile(
+              title: const Text('Remind me'),
+              trailing: DropdownButton<int>(
+                value: leadDays,
+                items: const [
+                  DropdownMenuItem(value: 0, child: Text('On the day only')),
+                  DropdownMenuItem(value: 1, child: Text('1 day before + day')),
+                  DropdownMenuItem(value: 2, child: Text('2 days before + day')),
+                  DropdownMenuItem(value: 3, child: Text('3 days before + day')),
+                ],
+                onChanged: (v) async {
+                  setState(() => leadDays = v ?? 1);
+                  await _setRemind('leadDays', '${v ?? 1}');
+                },
+              ),
+            ),
+            ListTile(
+              title: const Text('At what time'),
+              trailing: DropdownButton<int>(
+                value: remindHour,
+                items: [
+                  for (final h in [7, 8, 9, 10, 12, 15, 18, 20])
+                    DropdownMenuItem(
+                        value: h,
+                        child: Text(
+                            '${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'PM' : 'AM'}')),
+                ],
+                onChanged: (v) async {
+                  setState(() => remindHour = v ?? 9);
+                  await _setRemind('remindHour', '${v ?? 9}');
+                },
+              ),
+            ),
+            ListTile(
+              leading: Icon(
+                  postGranted ? Icons.check_circle : Icons.notifications_active,
+                  color: postGranted ? const Color(0xFF2E7D32) : null),
+              title: Text(postGranted
+                  ? 'Notifications are allowed'
+                  : 'Allow notifications'),
+              subtitle: const Text('Needed to show the reminder alerts'),
+              trailing: TextButton(
+                onPressed: () async {
+                  if (!postGranted) {
+                    await Native.requestNotifPermission();
+                    await _refresh();
+                    await Reminders.sync();
+                  }
+                  await Native.testReminder();
+                },
+                child: const Text('Send test'),
+              ),
+            ),
+          ],
+
+          // ---------------- transfers
+          const SectionTitle('Your own accounts'),
+          AppCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                    'Money you move between your own bank accounts is detected automatically and not counted as spending.'),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: names,
+                  decoration: const InputDecoration(
+                    labelText: 'My names / UPI names (optional)',
+                    hintText: 'e.g. madhavan, madhavan k',
+                    helperText:
+                        'Payments to these names are treated as self transfers. Separate with commas.',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton.tonal(
+                      onPressed: _saveNames, child: const Text('Save')),
+                ),
+              ],
+            ),
+          ),
+
+          // ---------------- sms / notifications
           const SectionTitle('SMS tracking'),
           SwitchListTile(
             title: const Text('Read bank & UPI SMS'),
@@ -173,33 +353,16 @@ class _SettingsPageState extends State<SettingsPage>
             subtitle: const Text('Find FinTrack in the list and switch it on.'),
             onTap: Native.openNotifAccess,
           ),
-          Card(
-            margin: const EdgeInsets.all(16),
-            color: cs.secondaryContainer,
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('If Android blocks the permission',
-                      style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: cs.onSecondaryContainer)),
-                  const SizedBox(height: 6),
-                  Text(
-                      'Android 13+ blocks SMS and notification access for apps installed from an APK file. '
-                      'Open App info → tap the ⋮ menu (top right) → "Allow restricted settings", then try again.',
-                      style: TextStyle(color: cs.onSecondaryContainer)),
-                  const SizedBox(height: 8),
-                  TextButton.icon(
-                    onPressed: Native.openAppSettings,
-                    icon: const Icon(Icons.open_in_new),
-                    label: const Text('Open App info'),
-                  ),
-                ],
-              ),
-            ),
+          ListTile(
+            leading: const Icon(Icons.help_outline),
+            title: const Text('Permission setup guide'),
+            subtitle: const Text('Step-by-step help, including "restricted settings"'),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                builder: (_) => OnboardingPage(
+                    onDone: () => Navigator.of(context).pop(), isGuide: true))),
           ),
+
+          // ---------------- data
           const SectionTitle('Your data'),
           ListTile(
             leading: const Icon(Icons.ios_share),
