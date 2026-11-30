@@ -52,9 +52,12 @@ class Parser {
   static final RegExp _vpa =
       RegExp(r'vpa\s+([a-z0-9._\-]+)@', caseSensitive: false);
   static final RegExp _upiRef =
-      RegExp(r'upi[/\-]\d+[/\-]([A-Za-z0-9 &.]+)', caseSensitive: false);
+      RegExp(r'upi[/\-](?:[a-z0-9]{2,4}[/\-])?\d{6,}[/\-]([A-Za-z0-9 &.]+)',
+          caseSensitive: false);
+  static final RegExp _amtLoose = RegExp(
+      r'\b(?:debited|credited|spent|paid|sent|withdrawn|deducted)\s+(?:by|for|with|of)?\s*(?:rs\.?|inr|₹)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)');
   static const String _term =
-      r"(?=\bon\b|\bvia\b|\bref\b|\bupi\b|\busing\b|\bthrough\b|\bfor\b|\bfrom\b|\bavl\b|\bbal\b|\bat\b|\bis\b|[,;(\n]|\.\s|\.$|$)";
+      r"(?=\bon\b|\bvia\b|\bref\b|\brefno\b|\bref\.?\s?no\b|\bupi\b|\bimps\b|\bneft\b|\busing\b|\bthrough\b|\bfor\b|\bfrom\b|\bavl\b|\bbal\b|\bat\b|\bis\b|[,;(\n]|\.\s|\.$|$)";
   static RegExp _kw(String k) => RegExp(
       '(?:$k)' r"\s+([A-Za-z0-9][A-Za-z0-9&.'_\- ]{1,32}?)\s*" + _term,
       caseSensitive: false);
@@ -114,6 +117,10 @@ class Parser {
       amount = double.tryParse(m.group(1)!.replaceAll(',', ''));
       if (amount != null) break;
     }
+    if (amount == null) {
+      final lm0 = _amtLoose.firstMatch(l);
+      if (lm0 != null) amount = double.tryParse(lm0.group(1)!.replaceAll(',', ''));
+    }
     if (amount == null || amount <= 0) return null;
 
     final account = _accountOf(l);
@@ -145,9 +152,10 @@ class Parser {
 
     final isExpense = expense ?? true;
     String? merchant;
-    final v = _vpa.firstMatch(body);
-    if (v != null) merchant = v.group(1);
-    if (merchant == null) {
+    final u = _upiRef.firstMatch(body);
+    if (u != null) merchant = u.group(1)!.trim();
+    if (merchant == null || merchant.length < 3) {
+      merchant = null;
       for (final m in (isExpense ? _expMer : _incMer).allMatches(body)) {
         var c = m.group(1)!.trim();
         c = c.replaceAll(RegExp(r"[.\-_ ]+$"), '');
@@ -159,12 +167,12 @@ class Parser {
       }
     }
     if (merchant == null) {
-      final u = _upiRef.firstMatch(body);
-      if (u != null) merchant = u.group(1)!.trim();
+      final v = _vpa.firstMatch(body) ?? _vpaAny.firstMatch(body);
+      if (v != null) merchant = _vpaName(v.group(1)!);
     }
     merchant = _tidy(merchant);
-    if (merchant.isEmpty || RegExp(r'^[0-9]+$').hasMatch(merchant)) {
-      merchant = l.contains('atm') ? 'ATM Withdrawal' : label;
+    if (merchant.isEmpty || RegExp(r'^[0-9 ]+$').hasMatch(merchant)) {
+      merchant = _fallback(l, isExpense);
     }
 
     return Parsed(
@@ -177,6 +185,35 @@ class Parser {
       balanceIsLimit: balanceIsLimit,
       kind: kind,
     );
+  }
+
+  static final RegExp _vpaAny =
+      RegExp(r'([a-z0-9._\-]{3,})@[a-z]{2,}', caseSensitive: false);
+
+  /// Turns a UPI handle like "swiggy.stores" into "swiggy stores".
+  static String _vpaName(String h) {
+    var n = h.toLowerCase();
+    if (RegExp(r'^(paytmqr|paytm\.s|q\d{6,}|bharatpe|bpay)').hasMatch(n)) {
+      return 'Paytm Merchant';
+    }
+    n = n.replaceAll(RegExp(r'^(gpay|phonepe|ybl|paytm)[\-_.]?'), '');
+    n = n.replaceAll(RegExp(r'\d{5,}'), '');
+    n = n.replaceAll(RegExp(r'[._\-]+'), ' ').trim();
+    n = n.replaceAll(RegExp(r'\d+$'), '').trim();
+    return n.length < 3 ? '' : n;
+  }
+
+  /// Used when the SMS does not name a payee. Never the bank's name.
+  static String _fallback(String l, bool expense) {
+    if (l.contains('atm') || l.contains('cash wdl') || l.contains('withdrawn')) {
+      return 'ATM Withdrawal';
+    }
+    if (l.contains('upi')) return expense ? 'UPI Payment' : 'UPI Received';
+    if (l.contains('neft') || l.contains('imps') || l.contains('rtgs')) {
+      return expense ? 'Bank Transfer' : 'Bank Transfer In';
+    }
+    if (l.contains('card')) return expense ? 'Card Payment' : 'Card Refund';
+    return expense ? 'Bank Debit' : 'Bank Credit';
   }
 
   static String _accountOf(String l) {
@@ -303,8 +340,20 @@ class Parser {
         }
       }
     }
+    // Merchant text gave nothing: try distinctive brand words in the SMS itself.
+    const generic = {'credit card', 'mobile', 'office', 'hotel', 'school',
+        'college', 'books', 'store', 'insurance', 'loan', 'water', 'coffee'};
+    for (final e in _rules.entries) {
+      for (final k in e.value) {
+        if (k.length >= 5 && !generic.contains(k) && bodyLower.contains(k)) {
+          return e.key;
+        }
+      }
+    }
     // A person-to-person UPI payment (merchant looks like a personal name).
     if (RegExp(r'^[A-Za-z]+( [A-Za-z]+){0,2}$').hasMatch(merchant) &&
+        !const {'UPI Payment', 'Bank Transfer', 'Card Payment', 'Bank Debit'}
+            .contains(merchant) &&
         bodyLower.contains('upi')) {
       return 'Transfers';
     }

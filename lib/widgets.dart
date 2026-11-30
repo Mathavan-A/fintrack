@@ -12,20 +12,18 @@ class TxnTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = catOf(t.category);
     final cs = Theme.of(context).colorScheme;
-    final src = t.source == 'sms'
-        ? 'SMS'
-        : t.source == 'notif'
-            ? 'Notification'
-            : 'Manual';
     return ListTile(
       onTap: onTap,
       leading: CircleAvatar(
         backgroundColor: c.color.withAlpha(40),
         child: Icon(c.icon, color: c.color, size: 20),
       ),
-      title: Text(t.merchant, maxLines: 1, overflow: TextOverflow.ellipsis),
+      title: Text(t.merchant,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontWeight: FontWeight.w500)),
       subtitle: Text(
-        '${t.category} • $src${t.account.isEmpty ? '' : ' • ${t.account}'}',
+        '${t.category}${t.account.isEmpty ? (t.source == 'manual' ? ' • Cash' : '') : ' • ${t.account}'}',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -110,12 +108,15 @@ class AppCard extends StatelessWidget {
       padding: margin,
       child: Material(
         color: dark ? cs.surfaceContainerHigh : Colors.white,
-        elevation: dark ? 0 : 1.5,
-        shadowColor: Colors.black26,
+        elevation: 0,
         surfaceTintColor: Colors.transparent,
-        borderRadius: BorderRadius.circular(20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(
+              color: dark ? Colors.transparent : const Color(0xFFE3EAE8)),
+        ),
+        clipBehavior: Clip.antiAlias,
         child: InkWell(
-          borderRadius: BorderRadius.circular(20),
           onTap: onTap,
           child: Padding(padding: padding, child: child),
         ),

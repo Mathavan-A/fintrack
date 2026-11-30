@@ -597,6 +597,14 @@ CREATE TABLE IF NOT EXISTS accounts(
     return cash;
   }
 
+  /// Removes everything that was captured from SMS so it can be re-read.
+  static Future<void> clearSms() async {
+    final d = await db;
+    await d.delete('txns', where: "source = 'sms'");
+    await d.delete('bills', where: "source = 'sms'");
+    bump();
+  }
+
   static Future<void> wipe() async {
     final d = await db;
     for (final t in ['txns', 'budgets', 'bills', 'subs', 'rules', 'accounts']) {

@@ -36,7 +36,17 @@ ThemeData _buildTheme(Brightness b) {
   return ThemeData(
     useMaterial3: true,
     colorScheme: ColorScheme.fromSeed(seedColor: seed, brightness: b),
-    scaffoldBackgroundColor: light ? const Color(0xFFF2F6F5) : null,
+    scaffoldBackgroundColor: light ? const Color(0xFFF6F8F7) : null,
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: light ? Colors.white : null,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      height: 64,
+      labelBehavior: NavigationDestinationLabelBehavior.onlyShowSelected,
+    ),
+    dividerTheme: const DividerThemeData(space: 1),
+    snackBarTheme:
+        const SnackBarThemeData(behavior: SnackBarBehavior.floating),
     appBarTheme: const AppBarTheme(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,

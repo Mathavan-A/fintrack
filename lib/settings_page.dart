@@ -99,6 +99,26 @@ class _SettingsPageState extends State<SettingsPage>
     await _refresh();
   }
 
+  Future<void> _rebuildSms() async {
+    final ok = await confirm(
+        context,
+        'Re-read SMS?',
+        'Transactions captured from SMS are deleted and read again with the improved name detection. Entries you added by hand are kept. Changes you made to SMS entries may be lost.');
+    if (!ok) return;
+    if (!smsGranted && !await Native.requestSms()) {
+      if (mounted) snack(context, 'Allow SMS access first.');
+      return;
+    }
+    setState(() => busy = true);
+    await Db.clearSms();
+    final n = await Sync.run(importDays: importDays);
+    await Transfers.applyNames();
+    await Transfers.pair();
+    if (!mounted) return;
+    setState(() => busy = false);
+    snack(context, 'Re-read $n item(s) from the last $importDays days');
+  }
+
   Future<void> _saveNames() async {
     await Db.setKv('selfNames', names.text.trim());
     final n = await Transfers.applyNames();
@@ -375,6 +395,12 @@ class _SettingsPageState extends State<SettingsPage>
                 : FilledButton(
                     onPressed: _importSms,
                     child: Text(smsGranted ? 'Import' : 'Allow & import')),
+          ),
+          ListTile(
+            leading: const Icon(Icons.refresh),
+            title: const Text('Re-read all SMS'),
+            subtitle: const Text('Fixes names and categories on old SMS entries'),
+            onTap: busy ? null : _rebuildSms,
           ),
           const SectionTitle('Notification tracking'),
           SwitchListTile(
