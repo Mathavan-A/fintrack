@@ -30,7 +30,10 @@ class Txn {
   });
 
   /// Own-account transfers are not real spending or income.
-  bool get counts => category != selfCat;
+  bool get counts => category != selfCat && !uncounted.contains(category);
+
+  /// Categories the user switched off in "Manage categories".
+  static Set<String> uncounted = {'Cash & ATM'};
 
   Map<String, Object?> toMap() => {
         if (id != null) 'id': id,
@@ -69,6 +72,8 @@ class Bill {
   String? hash;
   bool remind;
   bool hidden;
+  int paidTs; // 0 when unpaid
+  int rcvd; // when the bill arrived (0 = unknown)
 
   Bill({
     this.id,
@@ -80,12 +85,16 @@ class Bill {
     this.hash,
     this.remind = true,
     this.hidden = false,
+    this.paidTs = 0,
+    this.rcvd = 0,
   });
 
   Map<String, Object?> toMap() => {
         if (id != null) 'id': id,
         'remind': remind ? 1 : 0,
         'hidden': hidden ? 1 : 0,
+        'paidts': paidTs,
+        'rcvd': rcvd,
         'name': name,
         'amount': amount,
         'due': due,
@@ -103,6 +112,44 @@ class Bill {
         source: m['source'] as String,
         hash: m['hash'] as String?,
         remind: ((m['remind'] as int?) ?? 1) == 1,
+        hidden: ((m['hidden'] as int?) ?? 0) == 1,
+        paidTs: (m['paidts'] as int?) ?? 0,
+        rcvd: (m['rcvd'] as int?) ?? 0,
+      );
+}
+
+class Account {
+  int? id;
+  String key;
+  String name;
+  String kind; // bank | card | wallet
+  String last4;
+  double? balance;
+  int balanceTs;
+  bool isLimit;
+  bool hidden;
+
+  Account({
+    this.id,
+    required this.key,
+    required this.name,
+    required this.kind,
+    this.last4 = '',
+    this.balance,
+    this.balanceTs = 0,
+    this.isLimit = false,
+    this.hidden = false,
+  });
+
+  static Account fromMap(Map<String, Object?> m) => Account(
+        id: m['id'] as int?,
+        key: m['key'] as String,
+        name: m['name'] as String,
+        kind: m['kind'] as String,
+        last4: (m['last4'] as String?) ?? '',
+        balance: (m['balance'] as num?)?.toDouble(),
+        balanceTs: (m['bts'] as int?) ?? 0,
+        isLimit: ((m['islimit'] as int?) ?? 0) == 1,
         hidden: ((m['hidden'] as int?) ?? 0) == 1,
       );
 }
@@ -156,7 +203,7 @@ class Db {
     final path = p.join(await getDatabasesPath(), 'fintrack.db');
     return openDatabase(
       path,
-      version: 2,
+      version: 3,
       onUpgrade: (d, oldV, newV) async {
         if (oldV < 2) {
           await d.execute(
@@ -165,6 +212,13 @@ class Db {
               'ALTER TABLE bills ADD COLUMN remind INTEGER NOT NULL DEFAULT 1');
           await d.execute(
               'ALTER TABLE bills ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+        }
+        if (oldV < 3) {
+          await d.execute(
+              'ALTER TABLE bills ADD COLUMN paidts INTEGER NOT NULL DEFAULT 0');
+          await d.execute(
+              'ALTER TABLE bills ADD COLUMN rcvd INTEGER NOT NULL DEFAULT 0');
+          await _createV3(d);
         }
       },
       onCreate: (d, v) async {
@@ -194,7 +248,9 @@ CREATE TABLE bills(
   source TEXT NOT NULL DEFAULT 'manual',
   hash TEXT UNIQUE,
   remind INTEGER NOT NULL DEFAULT 1,
-  hidden INTEGER NOT NULL DEFAULT 0
+  hidden INTEGER NOT NULL DEFAULT 0,
+  paidts INTEGER NOT NULL DEFAULT 0,
+  rcvd INTEGER NOT NULL DEFAULT 0
 )''');
         await d.execute('''
 CREATE TABLE subs(
@@ -209,8 +265,32 @@ CREATE TABLE subs(
             'CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)');
         await d.execute(
             'CREATE TABLE rules(merchant TEXT PRIMARY KEY, category TEXT NOT NULL)');
+        await _createV3(d);
       },
     );
+  }
+
+  static Future<void> _createV3(Database d) async {
+    await d.execute('''
+CREATE TABLE IF NOT EXISTS cats(
+  name TEXT PRIMARY KEY,
+  color INTEGER NOT NULL DEFAULT 0,
+  icon TEXT NOT NULL DEFAULT '',
+  counted INTEGER NOT NULL DEFAULT 1,
+  custom INTEGER NOT NULL DEFAULT 0
+)''');
+    await d.execute('''
+CREATE TABLE IF NOT EXISTS accounts(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  last4 TEXT NOT NULL DEFAULT '',
+  balance REAL,
+  bts INTEGER NOT NULL DEFAULT 0,
+  islimit INTEGER NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0
+)''');
   }
 
   // ---- transactions ----
@@ -303,8 +383,14 @@ CREATE TABLE subs(
 
   static Future<void> setBillPaid(int id, bool paid) async {
     final d = await db;
-    await d.update('bills', {'paid': paid ? 1 : 0},
-        where: 'id = ?', whereArgs: [id]);
+    await d.update(
+        'bills',
+        {
+          'paid': paid ? 1 : 0,
+          'paidts': paid ? DateTime.now().millisecondsSinceEpoch : 0
+        },
+        where: 'id = ?',
+        whereArgs: [id]);
     bump();
   }
 
@@ -386,9 +472,134 @@ CREATE TABLE subs(
         conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  // ---- categories (user settings + custom) ----
+  static Future<List<Map<String, Object?>>> catRows() async {
+    final d = await db;
+    return d.query('cats');
+  }
+
+  static Future<void> saveCat(String name,
+      {int color = 0,
+      String icon = '',
+      bool counted = true,
+      bool custom = false}) async {
+    final d = await db;
+    await d.insert(
+        'cats',
+        {
+          'name': name,
+          'color': color,
+          'icon': icon,
+          'counted': counted ? 1 : 0,
+          'custom': custom ? 1 : 0
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  static Future<void> deleteCat(String name) async {
+    final d = await db;
+    await d.delete('cats', where: 'name = ?', whereArgs: [name]);
+    await d.update('txns', {'category': 'Others'},
+        where: 'category = ?', whereArgs: [name]);
+    bump();
+  }
+
+  // ---- accounts ----
+  static Future<List<Account>> accounts() async {
+    final d = await db;
+    final rows = await d.query('accounts', orderBy: 'name ASC');
+    return rows.map(Account.fromMap).toList();
+  }
+
+  static Future<void> upsertAccount({
+    required String key,
+    required String name,
+    required String kind,
+    required String last4,
+    double? balance,
+    bool isLimit = false,
+    required int ts,
+  }) async {
+    final d = await db;
+    final rows =
+        await d.query('accounts', where: 'key = ?', whereArgs: [key], limit: 1);
+    if (rows.isEmpty) {
+      await d.insert('accounts', {
+        'key': key,
+        'name': name,
+        'kind': kind,
+        'last4': last4,
+        'balance': balance,
+        'bts': balance == null ? 0 : ts,
+        'islimit': isLimit ? 1 : 0,
+        'hidden': 0,
+      });
+    } else {
+      final cur = Account.fromMap(rows.first);
+      if (balance != null && ts >= cur.balanceTs) {
+        await d.update(
+            'accounts',
+            {
+              'balance': balance,
+              'bts': ts,
+              'islimit': isLimit ? 1 : 0,
+              'kind': kind
+            },
+            where: 'key = ?',
+            whereArgs: [key]);
+      }
+    }
+  }
+
+  static Future<void> saveAccount(Account a) async {
+    final d = await db;
+    final m = {
+      'key': a.key,
+      'name': a.name,
+      'kind': a.kind,
+      'last4': a.last4,
+      'balance': a.balance,
+      'bts': a.balanceTs,
+      'islimit': a.isLimit ? 1 : 0,
+      'hidden': a.hidden ? 1 : 0,
+    };
+    if (a.id == null) {
+      await d.insert('accounts', m,
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    } else {
+      await d.update('accounts', m, where: 'id = ?', whereArgs: [a.id]);
+    }
+    bump();
+  }
+
+  static Future<void> deleteAccount(int id) async {
+    final d = await db;
+    await d.delete('accounts', where: 'id = ?', whereArgs: [id]);
+    bump();
+  }
+
+  /// Cash in hand = amount you set + ATM withdrawals - cash expenses you logged.
+  static Future<double> cashBalance() async {
+    final base = double.tryParse(await getKv('cashBase') ?? '') ?? 0;
+    final since = int.tryParse(await getKv('cashTs') ?? '') ?? 0;
+    final d = await db;
+    final atm = await d.rawQuery(
+        "SELECT COALESCE(SUM(amount),0) AS s FROM txns WHERE expense = 1 AND category = 'Cash & ATM' AND source != 'manual' AND ts >= ?",
+        [since]);
+    final man = await d.rawQuery(
+        "SELECT expense AS e, COALESCE(SUM(amount),0) AS s FROM txns WHERE source = 'manual' AND account = '' AND category != ? AND ts >= ? GROUP BY expense",
+        [selfCat, since]);
+    var cash = base + (atm.first['s'] as num).toDouble();
+    for (final r in man) {
+      final v = (r['s'] as num).toDouble();
+      cash += (r['e'] as int) == 1 ? -v : v;
+    }
+    return cash;
+  }
+
   static Future<void> wipe() async {
     final d = await db;
-    for (final t in ['txns', 'budgets', 'bills', 'subs', 'rules']) {
+    for (final t in ['txns', 'budgets', 'bills', 'subs', 'rules', 'accounts']) {
       await d.delete(t);
     }
     await d.delete('kv', where: "k = 'smsSince'");

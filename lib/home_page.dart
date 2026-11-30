@@ -1,11 +1,24 @@
 import 'package:flutter/material.dart';
 
+import 'accounts_page.dart';
 import 'db.dart';
 import 'donut_chart.dart';
 import 'native.dart';
+import 'trend_chart.dart';
 import 'txn_pages.dart';
 import 'util.dart';
 import 'widgets.dart';
+
+const List<Color> _acctColors = [
+  Color(0xFF0F9D7A),
+  Color(0xFF3949AB),
+  Color(0xFFEF6C00),
+  Color(0xFFD81B60),
+  Color(0xFF00ACC1),
+  Color(0xFF8E24AA),
+  Color(0xFF7CB342),
+  Color(0xFF546E7A),
+];
 
 class HomePage extends StatefulWidget {
   final VoidCallback onSeeAll;
@@ -17,27 +30,48 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> with Reloader<HomePage> {
   DateTime month = DateTime(DateTime.now().year, DateTime.now().month);
-  List<Txn> txns = [];
+  List<Txn> txns = []; // selected month
+  List<Txn> trendTxns = []; // last 6 months
   List<Bill> bills = [];
   Map<String, double> budgets = {};
+  double cash = 0;
+  double bankTotal = 0;
   bool showBills = true;
   bool syncing = false;
+  bool byAccount = false;
   String? selected;
+
+  DateTime get _trendStart {
+    final n = DateTime.now();
+    return DateTime(n.year, n.month - 5);
+  }
 
   @override
   Future<void> load() async {
     final from = month.millisecondsSinceEpoch;
     final to = DateTime(month.year, month.month + 1).millisecondsSinceEpoch;
     final t = await Db.txnsBetween(from, to);
+    final n = DateTime.now();
+    final tt = await Db.txnsBetween(_trendStart.millisecondsSinceEpoch,
+        DateTime(n.year, n.month + 1).millisecondsSinceEpoch);
     final b = await Db.bills();
     final bu = await Db.budgets();
     final sb = (await Db.getKv('showBills')) != '0';
+    final c = await Db.cashBalance();
+    final accs = await Db.accounts();
+    var bt = 0.0;
+    for (final a in accs) {
+      if (a.kind == 'bank' && !a.hidden && a.balance != null) bt += a.balance!;
+    }
     if (!mounted) return;
     setState(() {
       txns = t;
+      trendTxns = tt;
       bills = b;
       budgets = bu;
       showBills = sb;
+      cash = c;
+      bankTotal = bt;
     });
   }
 
@@ -57,6 +91,17 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     snack(context, n > 0 ? '$n new item(s) found' : 'Nothing new');
   }
 
+  void _viewSelected() {
+    if (selected == null) return;
+    pendingFilter.value = TxnFilter(
+      category: byAccount ? null : selected,
+      account: byAccount ? selected : null,
+      from: month,
+      to: DateTime(month.year, month.month + 1),
+    );
+    widget.onSeeAll();
+  }
+
   void _viewCategory(String cat) {
     pendingFilter.value = TxnFilter(
       category: cat,
@@ -73,20 +118,35 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     snack(context, 'Bills hidden from Home. Turn them back on in Settings.');
   }
 
+  Future<void> _toggleHide() async {
+    hideAmounts.value = !hideAmounts.value;
+    await Db.setKv('hideAmounts', hideAmounts.value ? '1' : '0');
+    Db.bump();
+  }
+
+  void _openAccounts() {
+    Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => const AccountsPage()));
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     double spent = 0, income = 0, moved = 0;
     final byCat = <String, double>{};
+    final byAcct = <String, double>{};
     final byMerchant = <String, double>{};
     for (final t in txns) {
-      if (!t.counts) {
+      if (t.category == selfCat) {
         moved += t.amount;
         continue;
       }
+      if (!t.counts) continue;
       if (t.expense) {
         spent += t.amount;
         byCat[t.category] = (byCat[t.category] ?? 0) + t.amount;
+        final al = accountLabel(t);
+        byAcct[al] = (byAcct[al] ?? 0) + t.amount;
         byMerchant[t.merchant] = (byMerchant[t.merchant] ?? 0) + t.amount;
       } else {
         income += t.amount;
@@ -94,9 +154,38 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     }
     final cats = byCat.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
+    final accts = byAcct.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     final merchants = byMerchant.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    if (selected != null && !byCat.containsKey(selected)) selected = null;
+    final chartData = byAccount ? accts : cats;
+    final acctColor = <String, Color>{
+      for (var i = 0; i < accts.length; i++)
+        accts[i].key: _acctColors[i % _acctColors.length]
+    };
+    Color colorOf(String k) =>
+        byAccount ? (acctColor[k] ?? Colors.grey) : catOf(k).color;
+    if (selected != null && !chartData.any((e) => e.key == selected)) {
+      selected = null;
+    }
+
+    // ---- 6 month trend (optionally for the selected category)
+    final start = _trendStart;
+    final labels = <String>[];
+    final values = List<double>.filled(6, 0);
+    for (var i = 0; i < 6; i++) {
+      labels.add(monthShort(DateTime(start.year, start.month + i)));
+    }
+    for (final t in trendTxns) {
+      if (!t.expense || !t.counts) continue;
+      if (!byAccount && selected != null && t.category != selected) continue;
+      if (byAccount && selected != null && accountLabel(t) != selected) continue;
+      final d = DateTime.fromMillisecondsSinceEpoch(t.ts);
+      final idx = (d.year - start.year) * 12 + d.month - start.month;
+      if (idx >= 0 && idx < 6) values[idx] += t.amount;
+    }
+    final monthIdx = (month.year - start.year) * 12 + month.month - start.month;
+    final trendTotal = values.fold<double>(0, (a, b) => a + b);
 
     final now = DateTime.now().millisecondsSinceEpoch;
     final soon = now + 14 * 86400000;
@@ -111,13 +200,22 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
       budgetSpent += byCat[c] ?? 0;
     });
 
-    final selAmount = selected == null ? 0.0 : (byCat[selected] ?? 0);
+    final selAmount = selected == null
+        ? 0.0
+        : chartData.firstWhere((e) => e.key == selected).value;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('FinTrack',
             style: TextStyle(fontWeight: FontWeight.w800)),
         actions: [
+          IconButton(
+            tooltip: hideAmounts.value ? 'Show amounts' : 'Hide amounts',
+            icon: Icon(hideAmounts.value
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined),
+            onPressed: _toggleHide,
+          ),
           syncing
               ? const Padding(
                   padding: EdgeInsets.all(14),
@@ -226,10 +324,51 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
             ),
           ),
 
+          // ---- cash + accounts quick tiles
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: _quickTile(
+                    icon: Icons.payments_outlined,
+                    color: const Color(0xFF43A047),
+                    title: 'Cash in hand',
+                    value: money(cash),
+                    onTap: _openAccounts,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _quickTile(
+                    icon: Icons.account_balance_outlined,
+                    color: const Color(0xFF3949AB),
+                    title: 'Bank balance',
+                    value: money(bankTotal),
+                    onTap: _openAccounts,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
           // ---- donut chart
-          const SectionTitle('Where your money went'),
+          SectionTitle('Where your money went',
+              trailing: SegmentedButton<bool>(
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Category')),
+                  ButtonSegment(value: true, label: Text('Account')),
+                ],
+                selected: {byAccount},
+                onSelectionChanged: (s) => setState(() {
+                  byAccount = s.first;
+                  selected = null;
+                }),
+              )),
           AppCard(
-            child: cats.isEmpty
+            child: chartData.isEmpty
                 ? const EmptyState(
                     icon: Icons.donut_large,
                     text: 'No spending recorded for this month yet.')
@@ -237,9 +376,10 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
                     children: [
                       Center(
                         child: DonutChart(
-                          data: cats,
+                          data: chartData,
                           total: spent,
                           selected: selected,
+                          colorOf: colorOf,
                           onSelect: (c) => setState(
                               () => selected = (c == selected) ? null : c),
                           centerTop: selected ?? 'Total spent',
@@ -255,11 +395,10 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
                         runSpacing: 6,
                         alignment: WrapAlignment.center,
                         children: [
-                          for (final e in cats)
+                          for (final e in chartData)
                             ChoiceChip(
                               avatar: CircleAvatar(
-                                  radius: 6,
-                                  backgroundColor: catOf(e.key).color),
+                                  radius: 6, backgroundColor: colorOf(e.key)),
                               label: Text(e.key,
                                   style: const TextStyle(fontSize: 12)),
                               selected: selected == e.key,
@@ -272,13 +411,33 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
                       if (selected != null) ...[
                         const SizedBox(height: 10),
                         FilledButton.tonalIcon(
-                          onPressed: () => _viewCategory(selected!),
+                          onPressed: _viewSelected,
                           icon: const Icon(Icons.list_alt),
                           label: Text('See $selected transactions'),
                         ),
                       ],
                     ],
                   ),
+          ),
+
+          // ---- trend
+          SectionTitle(selected == null ? 'Monthly spending' : '$selected trend',
+              trailing: Text('6 months: ${money(trendTotal)}',
+                  style: TextStyle(color: cs.onSurfaceVariant, fontSize: 12))),
+          AppCard(
+            padding: const EdgeInsets.fromLTRB(8, 12, 8, 8),
+            child: TrendChart(
+              labels: labels,
+              values: values,
+              selected: monthIdx.clamp(0, 5).toInt(),
+              color: selected == null ? cs.primary : colorOf(selected!),
+              onSelect: (i) {
+                setState(() {
+                  month = DateTime(start.year, start.month + i);
+                });
+                load();
+              },
+            ),
           ),
 
           // ---- category cards
@@ -339,7 +498,7 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
                   subtitle: Text(b.due < now
                       ? 'Overdue since ${dateStr(b.due)}'
                       : 'Due ${dateStr(b.due)}'),
-                  trailing: Text(money(b.amount),
+                  trailing: Text(b.amount > 0 ? money(b.amount) : '—',
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                 ),
               ),
@@ -387,16 +546,61 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
     );
   }
 
+  Widget _quickTile({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String value,
+    required VoidCallback onTap,
+  }) {
+    return AppCard(
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.all(14),
+      onTap: onTap,
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: color.withAlpha(35),
+            child: Icon(icon, color: color),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title,
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant)),
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(value,
+                      style: const TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.w800)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _catCard(String name, double value, double total) {
     final c = catOf(name);
     final pct = total <= 0 ? 0.0 : value / total;
-    final isSel = selected == name;
+    final isSel = !byAccount && selected == name;
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: () => _viewCategory(name),
-        onLongPress: () => setState(() => selected = isSel ? null : name),
+        onLongPress: () => setState(() {
+          byAccount = false;
+          selected = isSel ? null : name;
+        }),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           padding: const EdgeInsets.all(14),

@@ -84,7 +84,7 @@ object ReminderScheduler {
     }
 
     @Suppress("DEPRECATION")
-    fun notifyNow(ctx: Context, title: String, body: String, id: Int) {
+    fun notifyNow(ctx: Context, title: String, body: String, id: Int, action: String? = null) {
         val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26) {
             nm.createNotificationChannel(
@@ -96,9 +96,10 @@ object ReminderScheduler {
             )
         }
         val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+        if (launch != null && action != null) launch.putExtra("ft_action", action)
         val content: PendingIntent? = if (launch != null) {
             PendingIntent.getActivity(
-                ctx, 0, launch,
+                ctx, if (action != null) id else 0, launch,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
         } else null
@@ -133,6 +134,7 @@ class BootReceiver : BroadcastReceiver() {
         val a = intent.action
         if (a == Intent.ACTION_BOOT_COMPLETED || a == Intent.ACTION_MY_PACKAGE_REPLACED) {
             ReminderScheduler.restore(context)
+            Weekly.schedule(context)
         }
     }
 }

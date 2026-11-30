@@ -12,6 +12,20 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        @Volatile var pendingAction: String? = null
+    }
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        intent?.getStringExtra("ft_action")?.let { pendingAction = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra("ft_action")?.let { pendingAction = it }
+    }
+
     private var pendingResult: MethodChannel.Result? = null
     private var pendingNotif: MethodChannel.Result? = null
 
@@ -119,6 +133,22 @@ class MainActivity : FlutterActivity() {
                         val json = call.argument<String>("json") ?: "[]"
                         ReminderScheduler.apply(this, json)
                         result.success(true)
+                    }
+
+                    "setFlags" -> {
+                        Weekly.setFlags(
+                            this,
+                            call.argument<Boolean>("weeklyOn") ?: true,
+                            call.argument<Int>("hour") ?: 9,
+                            call.argument<Boolean>("cashPrompt") ?: true
+                        )
+                        result.success(true)
+                    }
+
+                    "takeAction" -> {
+                        val a = pendingAction
+                        pendingAction = null
+                        result.success(a)
                     }
 
                     "testReminder" -> {

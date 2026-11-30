@@ -9,6 +9,12 @@ import 'util.dart';
 class Reminders {
   static Future<void> sync() async {
     try {
+      final hour0 = int.tryParse(await Db.getKv('remindHour') ?? '') ?? 9;
+      await Native.setFlags(
+        weeklyOn: (await Db.getKv('weeklyOn')) != '0',
+        hour: hour0,
+        cashPrompt: (await Db.getKv('cashPrompt')) != '0',
+      );
       if ((await Db.getKv('remindOn')) == '0') {
         await Native.scheduleReminders('[]');
         return;

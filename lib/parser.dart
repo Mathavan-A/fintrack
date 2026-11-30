@@ -9,6 +9,9 @@ class Parsed {
   final String category;
   final bool isBill;
   final int? dueTs;
+  final double? balance;
+  final bool balanceIsLimit;
+  final String kind; // bank | card | wallet
   const Parsed({
     required this.amount,
     required this.expense,
@@ -17,6 +20,9 @@ class Parsed {
     required this.category,
     this.isBill = false,
     this.dueTs,
+    this.balance,
+    this.balanceIsLimit = false,
+    this.kind = 'bank',
   });
 }
 
@@ -59,6 +65,12 @@ class Parser {
   ];
   static final RegExp _acc = RegExp(
       r'(?:a/c|acct|account|card|\bac)\.?\s*(?:no\.?|number)?\s*(?:ending(?: with| in)?|[x*]+|-)?\s*[x*]*(\d{3,4})\b',
+      caseSensitive: false);
+  static final RegExp _bal = RegExp(
+      r'(?:avl\.?|available)?\s*bal(?:ance)?\.?\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+      caseSensitive: false);
+  static final RegExp _lim = RegExp(
+      r'(?:avl\.?|available)\s*(?:credit\s*)?limit\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
       caseSensitive: false);
   static final RegExp _dueDate = RegExp(
       r'due.{0,25}?(\d{1,2})[-/ ]([a-z]{3,9}|\d{1,2})[-/ ,]*(\d{2,4})',
@@ -105,6 +117,19 @@ class Parser {
     if (amount == null || amount <= 0) return null;
 
     final account = _accountOf(l);
+    double? balance;
+    var balanceIsLimit = false;
+    final bm = _bal.firstMatch(l);
+    final lm = _lim.firstMatch(l);
+    if (bm != null) {
+      balance = double.tryParse(bm.group(1)!.replaceAll(',', ''));
+    } else if (lm != null) {
+      balance = double.tryParse(lm.group(1)!.replaceAll(',', ''));
+      balanceIsLimit = balance != null;
+    }
+    final kind = (l.contains('credit card') || lm != null)
+        ? 'card'
+        : (l.contains('wallet') ? 'wallet' : 'bank');
 
     if (isBill) {
       return Parsed(
@@ -148,6 +173,9 @@ class Parser {
       merchant: merchant,
       account: account,
       category: categorize(merchant, l, isExpense),
+      balance: balance,
+      balanceIsLimit: balanceIsLimit,
+      kind: kind,
     );
   }
 
@@ -200,10 +228,27 @@ class Parser {
       'vegetable', 'fruits'
     ],
     'Transport': [
-      'uber', 'ola', 'rapido', 'irctc', 'redbus', 'petrol', 'fuel', 'diesel',
-      'indian oil', 'iocl', 'bharat petroleum', 'hpcl', 'fastag', 'metro',
+      'uber', 'ola', 'rapido', 'irctc', 'redbus', 'fastag', 'metro',
       'parking', 'tnstc', 'ksrtc', 'bus'
     ],
+    'Fuel': [
+      'petrol', 'fuel', 'diesel', 'indian oil', 'iocl', 'bharat petroleum',
+      'hpcl', 'bpcl', 'shell', 'nayara', 'filling station', 'bunk'
+    ],
+    'Gadgets': [
+      'croma', 'reliance digital', 'apple', 'samsung', 'oneplus', 'xiaomi',
+      'mi store', 'electronics', 'mobile', 'vijay sales', 'poorvika', 'sangeetha'
+    ],
+    'Grooming': [
+      'salon', 'barber', 'spa', 'parlour', 'parlor', 'beauty', 'nykaa',
+      'haircut', 'trimmers'
+    ],
+    'Household': [
+      'furniture', 'ikea', 'appliance', 'hardware', 'plumber', 'electrician',
+      'pepperfry', 'home centre', 'utensil', 'paint'
+    ],
+    'Kids': ['toys', 'hamleys', 'firstcry', 'kids', 'baby', 'playschool'],
+    'Office': ['stationery', 'coworking', 'wework', 'office', 'xerox', 'printing'],
     'Shopping': [
       'amazon', 'flipkart', 'myntra', 'ajio', 'meesho', 'nykaa', 'lenskart',
       'decathlon', 'croma', 'reliance digital', 'store', 'mart', 'textile',
@@ -274,6 +319,25 @@ class Parser {
     s = s.replaceFirst(RegExp(r'^[A-Za-z]{2}-'), '');
     s = s.replaceFirst(RegExp(r'-[A-Za-z]$'), '');
     return _tidy(s);
+  }
+
+  static const Map<String, String> _banks = {
+    'hdfc': 'HDFC', 'icici': 'ICICI', 'sbi': 'SBI', 'axis': 'Axis',
+    'kotak': 'Kotak', 'iob': 'IOB', 'pnb': 'PNB', 'bob': 'Bank of Baroda',
+    'canara': 'Canara', 'union': 'Union Bank', 'idfc': 'IDFC First',
+    'yesbnk': 'Yes Bank', 'indus': 'IndusInd', 'federal': 'Federal',
+    'kvb': 'KVB', 'karur': 'KVB', 'tmb': 'TMB', 'tnmb': 'TMB',
+    'boi': 'BOI', 'cbi': 'Central Bank', 'idbi': 'IDBI', 'rbl': 'RBL',
+    'paytm': 'Paytm', 'epfo': 'EPFO', 'ippb': 'India Post', 'airtel': 'Airtel',
+  };
+
+  /// "VM-HDFCBK" -> "HDFC". Empty when the sender is not a known bank.
+  static String bankName(String sender) {
+    final s = sender.toLowerCase();
+    for (final e in _banks.entries) {
+      if (s.contains(e.key)) return e.value;
+    }
+    return '';
   }
 
   static const Map<String, String> _apps = {

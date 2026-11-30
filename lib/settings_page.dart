@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'accounts_page.dart';
+import 'categories_page.dart';
 import 'db.dart';
 import 'native.dart';
 import 'onboarding_page.dart';
@@ -24,6 +26,8 @@ class _SettingsPageState extends State<SettingsPage>
   bool notifOn = true;
   bool showBills = true;
   bool remindOn = true;
+  bool weeklyOn = true;
+  bool cashPrompt = true;
   int leadDays = 1;
   int remindHour = 9;
   int importDays = 30;
@@ -55,6 +59,8 @@ class _SettingsPageState extends State<SettingsPage>
     final no = (await Db.getKv('notifOn')) != '0';
     final sb = (await Db.getKv('showBills')) != '0';
     final ro = (await Db.getKv('remindOn')) != '0';
+    final wk = (await Db.getKv('weeklyOn')) != '0';
+    final cp = (await Db.getKv('cashPrompt')) != '0';
     final ld = int.tryParse(await Db.getKv('leadDays') ?? '') ?? 1;
     final rh = int.tryParse(await Db.getKv('remindHour') ?? '') ?? 9;
     final nm = await Db.getKv('selfNames') ?? '';
@@ -67,6 +73,8 @@ class _SettingsPageState extends State<SettingsPage>
       notifOn = no;
       showBills = sb;
       remindOn = ro;
+      weeklyOn = wk;
+      cashPrompt = cp;
       leadDays = ld;
       remindHour = rh;
       if (names.text.isEmpty) names.text = nm;
@@ -191,6 +199,43 @@ class _SettingsPageState extends State<SettingsPage>
               await Db.setKv('showBills', v ? '1' : '0');
               setState(() => showBills = v);
               Db.bump();
+            },
+          ),
+
+          const SectionTitle('Manage'),
+          ListTile(
+            leading: const Icon(Icons.category_outlined),
+            title: const Text('Manage categories'),
+            subtitle: const Text('Add your own, choose what counts in reports'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const CategoriesPage())),
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_balance_wallet_outlined),
+            title: const Text('Accounts & balances'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AccountsPage())),
+          ),
+          SwitchListTile(
+            title: const Text('Weekly summary'),
+            subtitle: const Text('Sunday notification with your week\'s spending'),
+            value: weeklyOn,
+            onChanged: (v) async {
+              await Db.setKv('weeklyOn', v ? '1' : '0');
+              setState(() => weeklyOn = v);
+              await Reminders.sync();
+            },
+          ),
+          SwitchListTile(
+            title: const Text('Ask about cash withdrawals'),
+            subtitle: const Text('"How did you spend it?" after an ATM withdrawal'),
+            value: cashPrompt,
+            onChanged: (v) async {
+              await Db.setKv('cashPrompt', v ? '1' : '0');
+              setState(() => cashPrompt = v);
+              await Reminders.sync();
             },
           ),
 

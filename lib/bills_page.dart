@@ -107,6 +107,7 @@ class _BillsPageState extends State<BillsPage>
         name: n,
         amount: a,
         remind: remind,
+        rcvd: DateTime.now().millisecondsSinceEpoch,
         due: DateTime(due.year, due.month, due.day, 9).millisecondsSinceEpoch));
   }
 
@@ -332,9 +333,9 @@ class _BillsPageState extends State<BillsPage>
                   'No bills yet.\nBill reminders in your SMS are added automatically, or tap Add bill.'));
     }
     final now = DateTime.now().millisecondsSinceEpoch;
-    final unpaid = visible
-        .where((b) => !b.paid)
-        .fold<double>(0, (s, b) => s + b.amount);
+    final pending = visible.where((b) => !b.paid).toList();
+    final history = visible.where((b) => b.paid).toList();
+    final unpaid = pending.fold<double>(0, (s, b) => s + b.amount);
     return ListView(
       padding: const EdgeInsets.only(bottom: 96),
       children: [
@@ -362,8 +363,23 @@ class _BillsPageState extends State<BillsPage>
             ],
           ),
         ),
-        for (final b in visible)
-          Dismissible(
+        if (pending.isEmpty)
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('No pending bills!',
+                style: TextStyle(color: Color(0xFF2E7D32), fontWeight: FontWeight.w600)),
+          ),
+        for (final b in pending) _billTile(b, cs, now),
+        if (history.isNotEmpty) ...[
+          const SectionTitle('History'),
+          for (final b in history) _billTile(b, cs, now),
+        ],
+      ],
+    );
+  }
+
+  Widget _billTile(Bill b, ColorScheme cs, int now) {
+    return Dismissible(
             key: ValueKey('bill${b.id}'),
             direction: DismissDirection.endToStart,
             background: Container(
@@ -390,10 +406,13 @@ class _BillsPageState extends State<BillsPage>
                       decoration: b.paid ? TextDecoration.lineThrough : null)),
               subtitle: Text(
                 (b.paid
-                        ? 'Paid'
+                        ? (b.paidTs > 0
+                            ? 'Paid ${shortDate(b.paidTs)}'
+                            : 'Paid')
                         : (b.due < now
-                            ? 'Overdue since ${dateStr(b.due)}'
-                            : 'Due ${dateStr(b.due)}')) +
+                            ? 'Overdue since ${shortDate(b.due)}'
+                            : 'Due ${shortDate(b.due)}')) +
+                    (b.rcvd > 0 ? ' • Rcvd ${shortDate(b.rcvd)}' : '') +
                     (b.remind && !b.paid ? ' • 🔔' : '') +
                     (b.hidden ? ' • hidden' : ''),
               ),
@@ -423,9 +442,7 @@ class _BillsPageState extends State<BillsPage>
                 ],
               ),
             ),
-          ),
-      ],
-    );
+          );
   }
 
   Widget _subsTab(BuildContext context) {

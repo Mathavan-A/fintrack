@@ -13,6 +13,7 @@ class DonutChart extends StatelessWidget {
   final String centerTop;
   final String centerMain;
   final String centerBottom;
+  final Color Function(String)? colorOf;
 
   static const double size = 240;
   static const double stroke = 34;
@@ -26,6 +27,7 @@ class DonutChart extends StatelessWidget {
     required this.centerTop,
     required this.centerMain,
     required this.centerBottom,
+    this.colorOf,
   });
 
   String? _hit(Offset p) {
@@ -49,6 +51,7 @@ class DonutChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final colorFn = colorOf ?? (String n) => catOf(n).color;
     final sig = data.map((e) => '${e.key}${e.value.round()}').join('|');
     return SizedBox(
       width: size,
@@ -63,7 +66,7 @@ class DonutChart extends StatelessWidget {
           curve: Curves.easeOutCubic,
           builder: (context, t, _) => CustomPaint(
             painter: _DonutPainter(
-                data, total, selected, t, cs.outlineVariant.withAlpha(90)),
+                data, total, selected, t, cs.outlineVariant.withAlpha(90), colorFn),
             child: Center(
               child: SizedBox(
                 width: size - stroke * 2 - 30,
@@ -105,8 +108,10 @@ class _DonutPainter extends CustomPainter {
   final String? selected;
   final double progress;
   final Color track;
+  final Color Function(String) colorOf;
 
-  _DonutPainter(this.data, this.total, this.selected, this.progress, this.track);
+  _DonutPainter(this.data, this.total, this.selected, this.progress, this.track,
+      this.colorOf);
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -132,8 +137,7 @@ class _DonutPainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = isSel ? DonutChart.stroke + 12 : DonutChart.stroke
         ..strokeCap = StrokeCap.butt
-        ..color = catOf(e.key)
-            .color
+        ..color = colorOf(e.key)
             .withAlpha(selected == null || isSel ? 255 : 90);
       final sweep = math.max(full - gap, 0.002);
       canvas.drawArc(rect, start + gap / 2, sweep, false, paint);

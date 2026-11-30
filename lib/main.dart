@@ -22,6 +22,8 @@ Future<void> main() async {
             ? ThemeMode.system
             : ThemeMode.light; // light is the default
     onboardedNotifier.value = (await Db.getKv('onboarded')) == '1';
+    hideAmounts.value = (await Db.getKv('hideAmounts')) == '1';
+    await CatRegistry.load();
   } catch (_) {
     onboardedNotifier.value = true;
   }
@@ -123,6 +125,11 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (n > 0 && mounted) {
       snack(context, '$n new transaction(s) captured');
     }
+    final act = await Native.takeAction();
+    if (act != null && act.startsWith('addCash|') && mounted) {
+      final amt = act.split('|').last;
+      openTxn(context, null, 'Cash withdrawn ₹$amt');
+    }
   }
 
   @override
@@ -137,7 +144,12 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       const BillsPage(),
       const SettingsPage(),
     ];
-    return Scaffold(
+    return PopScope(
+      canPop: index == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => index = 0);
+      },
+      child: Scaffold(
       body: IndexedStack(index: index, children: pages),
       bottomNavigationBar: NavigationBar(
         selectedIndex: index,
@@ -165,6 +177,6 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
               label: 'Settings'),
         ],
       ),
-    );
+    ));
   }
 }

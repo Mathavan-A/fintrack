@@ -4,9 +4,9 @@ import 'db.dart';
 import 'util.dart';
 import 'widgets.dart';
 
-void openTxn(BuildContext context, [Txn? t]) {
-  Navigator.of(context)
-      .push(MaterialPageRoute(builder: (_) => TxnEditPage(txn: t)));
+void openTxn(BuildContext context, [Txn? t, String presetNote = '']) {
+  Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => TxnEditPage(txn: t, presetNote: presetNote)));
 }
 
 // ---------------------------------------------------------------- list page
@@ -23,6 +23,8 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
   int mode = 0; // 0 all, 1 spent, 2 income
   String source = 'all';
   String? category;
+  String? account;
+  bool sortAmount = false;
   String preset = 'all'; // all | month | last | d30 | custom
   DateTime? from;
   DateTime? to; // exclusive
@@ -45,9 +47,11 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
     pendingFilter.value = null;
     setState(() {
       category = f.category;
+      account = f.account;
       from = f.from;
       to = f.to;
       preset = f.from == null ? 'all' : 'custom';
+      source = 'all';
       mode = 0;
       query = '';
     });
@@ -123,6 +127,36 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
     return '${dateStr(from!.millisecondsSinceEpoch)} – ${dateStr(end.millisecondsSinceEpoch)}';
   }
 
+  Widget _stripItem(String? name, String label, IconData icon, Color color) {
+    final sel = category == name;
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => setState(() => category = sel && name != null ? null : name),
+      child: Container(
+        width: 74,
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircleAvatar(
+              radius: 18,
+              backgroundColor: sel ? color : color.withAlpha(35),
+              child: Icon(icon, size: 19, color: sel ? Colors.white : color),
+            ),
+            const SizedBox(height: 4),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: sel ? FontWeight.w800 : FontWeight.w500,
+                    color: sel ? color : null)),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
@@ -134,6 +168,15 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
       if (mode == 2 && t.expense) return false;
       if (source != 'all' && t.source != source) return false;
       if (category != null && t.category != category) return false;
+      if (account != null) {
+        if (account == 'Cash') {
+          if (!(t.source == 'manual' && t.account.isEmpty)) return false;
+        } else if (account == 'Other / UPI') {
+          if (!(t.source != 'manual' && t.account.isEmpty)) return false;
+        } else if (t.account != account) {
+          return false;
+        }
+      }
       if (fromMs != null && t.ts < fromMs) return false;
       if (toMs != null && t.ts >= toMs) return false;
       if (q.isEmpty) return true;
@@ -141,6 +184,7 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
           t.category.toLowerCase().contains(q) ||
           t.note.toLowerCase().contains(q);
     }).toList();
+    if (sortAmount) list.sort((a, b) => b.amount.compareTo(a.amount));
 
     double spent = 0, income = 0;
     for (final t in list) {
@@ -156,7 +200,7 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
     String? lastDay;
     for (final t in list) {
       final d = dayLabel(t.ts);
-      if (d != lastDay) {
+      if (!sortAmount && d != lastDay) {
         items.add(Padding(
           padding: const EdgeInsets.fromLTRB(20, 14, 16, 4),
           child: Text(d,
@@ -192,7 +236,16 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
     }
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Activity')),
+      appBar: AppBar(
+        title: const Text('Activity'),
+        actions: [
+          IconButton(
+            tooltip: sortAmount ? 'Sorted by amount' : 'Sorted by date',
+            icon: Icon(sortAmount ? Icons.attach_money : Icons.schedule),
+            onPressed: () => setState(() => sortAmount = !sortAmount),
+          ),
+        ],
+      ),
       floatingActionButton: FloatingActionButton.extended(
         heroTag: null,
         onPressed: () => openTxn(context),
@@ -217,6 +270,18 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
               onChanged: (v) => setState(() => query = v),
             ),
           ),
+          SizedBox(
+            height: 66,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              children: [
+                _stripItem(null, 'All', Icons.apps, cs.primary),
+                for (final c in allCats)
+                  if (c.name != selfCat) _stripItem(c.name, c.name, c.icon, c.color),
+              ],
+            ),
+          ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -235,36 +300,15 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
                     onSelected: (_) => _pickRange(),
                   ),
                 ),
-                PopupMenuButton<String>(
-                  tooltip: 'Category',
-                  onSelected: (v) =>
-                      setState(() => category = v == '__all__' ? null : v),
-                  itemBuilder: (_) => [
-                    const PopupMenuItem<String>(
-                        value: '__all__', child: Text('All categories')),
-                    for (final c in allCats)
-                      PopupMenuItem<String>(
-                        value: c.name,
-                        child: Row(children: [
-                          Icon(c.icon, color: c.color, size: 18),
-                          const SizedBox(width: 10),
-                          Text(c.name),
-                        ]),
-                      ),
-                  ],
-                  child: Chip(
-                    avatar: Icon(
-                        category == null ? Icons.category : catOf(category!).icon,
-                        size: 18),
-                    label: Text(category ?? 'Category'),
-                    deleteIcon: category == null
-                        ? null
-                        : const Icon(Icons.close, size: 16),
-                    onDeleted: category == null
-                        ? null
-                        : () => setState(() => category = null),
+                if (account != null)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Chip(
+                      avatar: const Icon(Icons.account_balance_wallet, size: 18),
+                      label: Text(account!),
+                      onDeleted: () => setState(() => account = null),
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -340,7 +384,8 @@ class _TxnListPageState extends State<TxnListPage> with Reloader<TxnListPage> {
 
 class TxnEditPage extends StatefulWidget {
   final Txn? txn;
-  const TxnEditPage({super.key, this.txn});
+  final String presetNote;
+  const TxnEditPage({super.key, this.txn, this.presetNote = ''});
   @override
   State<TxnEditPage> createState() => _TxnEditPageState();
 }
@@ -362,7 +407,7 @@ class _TxnEditPageState extends State<TxnEditPage> {
     amount = TextEditingController(
         text: t == null ? '' : _plain(t.amount));
     merchant = TextEditingController(text: t?.merchant ?? '');
-    note = TextEditingController(text: t?.note ?? '');
+    note = TextEditingController(text: t?.note ?? widget.presetNote);
     account = TextEditingController(text: t?.account ?? '');
     category = t?.category ?? 'Others';
     when = t == null

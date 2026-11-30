@@ -74,6 +74,24 @@ class Native {
     } catch (_) {}
   }
 
+  /// Weekly summary + cash-withdrawal prompt switches for the Android side.
+  static Future<void> setFlags(
+      {required bool weeklyOn, required int hour, required bool cashPrompt}) async {
+    try {
+      await _ch.invokeMethod('setFlags',
+          {'weeklyOn': weeklyOn, 'hour': hour, 'cashPrompt': cashPrompt});
+    } catch (_) {}
+  }
+
+  /// Set when the user tapped a FinTrack notification, e.g. "addCash|5000".
+  static Future<String?> takeAction() async {
+    try {
+      return await _ch.invokeMethod<String>('takeAction');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<void> testReminder() async {
     try {
       await _ch.invokeMethod('testReminder');
@@ -140,6 +158,23 @@ class Sync {
     final p = Parser.parse(body, label);
     if (p == null) return 0;
 
+    // Bank + last digits, e.g. "IOB xx4702". Only SMS carry a reliable bank.
+    final bank = src == 'sms' ? Parser.bankName(sender) : '';
+    final accLabel = p.account.isEmpty
+        ? ''
+        : (bank.isEmpty ? p.account : '$bank ${p.account}');
+    if (src == 'sms' && p.account.isNotEmpty && !p.isBill) {
+      await Db.upsertAccount(
+        key: accLabel,
+        name: bank.isEmpty ? label : bank,
+        kind: p.kind,
+        last4: p.account.replaceFirst('xx', ''),
+        balance: p.balance,
+        isLimit: p.balanceIsLimit,
+        ts: ts,
+      );
+    }
+
     final hash = src == 'sms'
         ? 'sms|${fnv('$sender|$body')}'
         : 'n|${fnv('$sender|$body|${ts ~/ 60000}')}';
@@ -152,7 +187,8 @@ class Sync {
             amount: p.amount,
             due: due,
             source: src,
-            hash: hash),
+            hash: hash,
+            rcvd: ts),
         notify: false,
       );
       return ok ? 1 : 0;
@@ -171,7 +207,7 @@ class Sync {
         category: cat,
         ts: ts,
         source: src,
-        account: p.account,
+        account: accLabel,
         note: '',
         hash: hash,
       ),
