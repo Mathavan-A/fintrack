@@ -155,6 +155,13 @@ class Parser {
     final u = _upiRef.firstMatch(body);
     if (u != null) merchant = u.group(1)!.trim();
     if (merchant == null || merchant.length < 3) {
+      final sm = (isExpense ? _semi : _semiIn).firstMatch(body);
+      final c = sm?.group(1)?.trim();
+      if (c != null && c.length >= 3 && !_bad.any((b) => c.toLowerCase().startsWith(b))) {
+        merchant = c;
+      }
+    }
+    if (merchant == null || merchant.length < 3) {
       merchant = null;
       for (final m in (isExpense ? _expMer : _incMer).allMatches(body)) {
         var c = m.group(1)!.trim();
@@ -186,6 +193,14 @@ class Parser {
       kind: kind,
     );
   }
+
+  // ICICI style: "...debited for Rs 60.00 on 01-Dec-26; SHOP NAME credited. UPI:123"
+  static final RegExp _semi = RegExp(
+      r"[;:]\s*([A-Za-z0-9][A-Za-z0-9&.'_\- ]{1,40}?)\s+credited",
+      caseSensitive: false);
+  static final RegExp _semiIn = RegExp(
+      r"[;:]\s*([A-Za-z0-9][A-Za-z0-9&.'_\- ]{1,40}?)\s+debited",
+      caseSensitive: false);
 
   static final RegExp _vpaAny =
       RegExp(r'([a-z0-9._\-]{3,})@[a-z]{2,}', caseSensitive: false);
