@@ -47,6 +47,11 @@ class Parser {
       RegExp(r'\b(credited|received|deposited|refund(?:ed)?)\b');
   static final RegExp _due = RegExp(
       r'\b(due date|due on|due by|due amount|amount due|payment due|bill due|is due|are due|overdue|minimum due|min due|total due|total amount due)\b');
+  static final RegExp _toMe = RegExp(
+      r'\b(?:has\s+)?(?:paid|sent|transferred)\s+you\b|\b(?:paid|sent) to you\b|\breceived from\b|\bmoney received\b|\bpayment received\b(?!.{0,30}towards)');
+  static final RegExp _payer = RegExp(
+      r"^\W*([A-Za-z][A-Za-z.' ]{2,40}?)\s+(?:has\s+)?(?:paid|sent)\s+you\b",
+      caseSensitive: false);
   static final RegExp _ack = RegExp(
       r'(payment|amount).{0,40}received|received.{0,20}towards|thank you for (?:your )?payment');
   static final RegExp _vpa =
@@ -99,7 +104,10 @@ class Parser {
     } else if (cm != null) {
       expense = false;
     }
-    if (cm != null && _ack.hasMatch(l)) expense = true;
+    // "X paid you", "received from X", "money sent to you" are incoming.
+    final toMe = _toMe.hasMatch(l);
+    if (toMe) expense = false;
+    if (cm != null && !toMe && _ack.hasMatch(l)) expense = true;
 
     final isBill = _due.hasMatch(l) &&
         cm == null &&
@@ -154,6 +162,10 @@ class Parser {
     String? merchant;
     final u = _upiRef.firstMatch(body);
     if (u != null) merchant = u.group(1)!.trim();
+    if (merchant == null) {
+      final py = _payer.firstMatch(body);
+      if (py != null) merchant = py.group(1)!.trim();
+    }
     if (merchant == null || merchant.length < 3) {
       final sm = (isExpense ? _semi : _semiIn).firstMatch(body);
       final c = sm?.group(1)?.trim();
