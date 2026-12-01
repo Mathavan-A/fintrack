@@ -144,7 +144,7 @@ class Parser {
         expense: true,
         merchant: label,
         account: account,
-        category: 'Bills & Utilities',
+        category: 'Bills',
         isBill: true,
         dueTs: _parseDue(l),
       );
@@ -254,15 +254,24 @@ class Parser {
   }
 
   static const Map<String, List<String>> _rules = {
-    'Food & Dining': [
+    'Food & drinks': [
       'swiggy', 'zomato', 'restaurant', 'cafe', 'dominos', 'domino', 'pizza',
       'kfc', 'mcdonald', 'burger', 'biryani', 'hotel', 'bakery', 'tea',
-      'coffee', 'starbucks', 'eatfit', 'food', 'mess', 'canteen', 'sweets'
+      'coffee', 'starbucks', 'eatfit', 'food', 'mess', 'canteen', 'sweets',
+      'kabab', 'kebab', 'shawarma', 'juice', 'tiffin', 'meals', 'parotta',
+      'chicken', 'mutton', 'ice cream', 'snacks', 'bakes', 'karuppatti',
+      'fast food', 'foods', 'dosa', 'idly', 'briyani', 'biriyani', 'chaat'
+    ],
+    'Hospital & medicines': [
+      'pharmacy', 'apollo', 'hospital', 'medplus', 'clinic', 'pharmeasy',
+      '1mg', 'medical', 'medicals', 'diagnostic', 'lab', 'dental', 'doctor', 'drug',
+      'chemist', 'scan', 'eye care', 'optical'
     ],
     'Groceries': [
       'bigbasket', 'blinkit', 'zepto', 'grocery', 'dmart', 'supermarket',
       'instamart', 'reliance fresh', 'more retail', 'provision', 'milk',
-      'vegetable', 'fruits'
+      'vegetable', 'fruits', 'stores', 'market', 'kirana', 'general store',
+      'vegetables', 'departmental', 'fresh'
     ],
     'Transport': [
       'uber', 'ola', 'rapido', 'irctc', 'redbus', 'fastag', 'metro',
@@ -291,7 +300,7 @@ class Parser {
       'decathlon', 'croma', 'reliance digital', 'store', 'mart', 'textile',
       'fashion', 'mall'
     ],
-    'Bills & Utilities': [
+    'Bills': [
       'electricity', 'tneb', 'tangedco', 'bescom', 'bsnl', 'airtel', 'jio',
       'vodafone', 'recharge', 'broadband', 'gas', 'water', 'dth', 'tata sky',
       'tatasky', 'postpaid', 'insurance', 'lic', 'act fibernet', 'bill'
@@ -299,10 +308,6 @@ class Parser {
     'Entertainment': [
       'netflix', 'hotstar', 'spotify', 'prime video', 'bookmyshow', 'youtube',
       'sonyliv', 'zee5', 'gaming', 'cinema', 'pvr', 'inox', 'apple.com'
-    ],
-    'Health': [
-      'pharmacy', 'apollo', 'hospital', 'medplus', 'clinic', 'pharmeasy',
-      '1mg', 'medical', 'diagnostic', 'lab', 'dental', 'doctor'
     ],
     'Education': [
       'school', 'college', 'tuition', 'udemy', 'coursera', 'byju', 'unacademy',
@@ -351,11 +356,13 @@ class Parser {
       }
     }
     // A person-to-person UPI payment (merchant looks like a personal name).
-    if (RegExp(r'^[A-Za-z]+( [A-Za-z]+){0,2}$').hasMatch(merchant) &&
-        !const {'UPI Payment', 'Bank Transfer', 'Card Payment', 'Bank Debit'}
-            .contains(merchant) &&
+    if (RegExp(r'^[A-Za-z]+( [A-Za-z]+){0,3}$').hasMatch(merchant) &&
+        !RegExp(r'\b(private|pvt|ltd|limited|ventures|enterprises|traders|agencies|solutions|services|technologies|industries|corporation|company|shop|center|centre|house|works|stores?)\b',
+                caseSensitive: false)
+            .hasMatch(merchant) &&
+        !_generic.contains(merchant) &&
         bodyLower.contains('upi')) {
-      return 'Transfers';
+      return 'People';
     }
     return 'Others';
   }
@@ -389,7 +396,19 @@ class Parser {
     return '';
   }
 
+  static const Set<String> _generic = {
+    'UPI Payment', 'UPI Received', 'Bank Transfer', 'Bank Transfer In',
+    'Card Payment', 'Card Refund', 'Bank Debit', 'Bank Credit',
+    'ATM Withdrawal', 'Paytm Merchant'
+  };
+
+  /// True when [name] is one of the placeholders used when no payee was found.
+  static bool isGeneric(String name) => _generic.contains(name);
+
   static const Map<String, String> _apps = {
+    'com.naviapp': 'Navi',
+    'com.navi.upi': 'Navi',
+    'com.google.android.apps.walletnfcrel': 'Google Wallet',
     'com.google.android.apps.nbu.paisa.user': 'Google Pay',
     'com.phonepe.app': 'PhonePe',
     'net.one97.paytm': 'Paytm',

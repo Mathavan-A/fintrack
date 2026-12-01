@@ -2,6 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'parser.dart';
+
 const String selfCat = 'Self Transfer';
 
 class Txn {
@@ -203,7 +205,7 @@ class Db {
     final path = p.join(await getDatabasesPath(), 'fintrack.db');
     return openDatabase(
       path,
-      version: 3,
+      version: 4,
       onUpgrade: (d, oldV, newV) async {
         if (oldV < 2) {
           await d.execute(
@@ -219,6 +221,26 @@ class Db {
           await d.execute(
               'ALTER TABLE bills ADD COLUMN rcvd INTEGER NOT NULL DEFAULT 0');
           await _createV3(d);
+        }
+        if (oldV < 4) {
+          const ren = {
+            'Food & Dining': 'Food & drinks',
+            'Bills & Utilities': 'Bills',
+            'Health': 'Hospital & medicines',
+            'Transfers': 'People',
+          };
+          for (final e in ren.entries) {
+            await d.rawUpdate(
+                'UPDATE txns SET category=? WHERE category=?', [e.value, e.key]);
+            await d.rawUpdate(
+                'UPDATE OR IGNORE rules SET category=? WHERE category=?',
+                [e.value, e.key]);
+            await d.rawUpdate(
+                'UPDATE OR IGNORE budgets SET category=? WHERE category=?',
+                [e.value, e.key]);
+            await d.rawUpdate(
+                'UPDATE OR IGNORE cats SET name=? WHERE name=?', [e.value, e.key]);
+          }
         }
       },
       onCreate: (d, v) async {
@@ -311,7 +333,27 @@ CREATE TABLE IF NOT EXISTS accounts(
         ],
         limit: 1,
       );
-      if (rows.isNotEmpty) return false;
+      if (rows.isNotEmpty) {
+        // Same payment seen twice (SMS + app notification). Keep one entry but
+        // take the best of both: the real payee name and the bank account.
+        final ex = Txn.fromMap(rows.first);
+        var changed = false;
+        if (Parser.isGeneric(ex.merchant) && !Parser.isGeneric(t.merchant)) {
+          ex.merchant = t.merchant;
+          ex.category = t.category;
+          changed = true;
+        }
+        if (ex.account.isEmpty && t.account.isNotEmpty) {
+          ex.account = t.account;
+          changed = true;
+        }
+        if (changed) {
+          await d.update('txns', ex.toMap(),
+              where: 'id = ?', whereArgs: [ex.id]);
+          if (notify) bump();
+        }
+        return false;
+      }
     }
     final id = await d.insert('txns', t.toMap(),
         conflictAlgorithm: ConflictAlgorithm.ignore);

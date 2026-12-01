@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'accounts_page.dart';
 import 'categories_page.dart';
 import 'db.dart';
+import 'message_log_page.dart';
 import 'native.dart';
 import 'onboarding_page.dart';
 import 'reminders.dart';
@@ -401,6 +402,14 @@ class _SettingsPageState extends State<SettingsPage>
             title: const Text('Re-read all SMS'),
             subtitle: const Text('Fixes names and categories on old SMS entries'),
             onTap: busy ? null : _rebuildSms,
+          ),
+          ListTile(
+            leading: const Icon(Icons.fact_check_outlined),
+            title: const Text('Message log'),
+            subtitle: const Text('See what was captured and how it was read'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const MessageLogPage())),
           ),
           const SectionTitle('Notification tracking'),
           SwitchListTile(

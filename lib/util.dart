@@ -81,13 +81,13 @@ class Cat {
 }
 
 const List<Cat> builtInCats = [
-  Cat('Food & Dining', Icons.restaurant, Color(0xFFEF6C00)),
+  Cat('Food & drinks', Icons.restaurant, Color(0xFFEF6C00)),
   Cat('Groceries', Icons.shopping_basket, Color(0xFF7CB342)),
   Cat('Transport', Icons.directions_car, Color(0xFF1E88E5)),
   Cat('Shopping', Icons.shopping_bag, Color(0xFFD81B60)),
-  Cat('Bills & Utilities', Icons.receipt_long, Color(0xFF6D4C41)),
+  Cat('Bills', Icons.receipt_long, Color(0xFF6D4C41)),
   Cat('Entertainment', Icons.movie, Color(0xFF8E24AA)),
-  Cat('Health', Icons.local_hospital, Color(0xFFE53935)),
+  Cat('Hospital & medicines', Icons.local_hospital, Color(0xFFE53935)),
   Cat('Fuel', Icons.local_gas_station, Color(0xFFB8860B)),
   Cat('Gadgets', Icons.smartphone, Color(0xFF3F51B5)),
   Cat('Grooming', Icons.spa, Color(0xFFEC407A)),
@@ -99,7 +99,7 @@ const List<Cat> builtInCats = [
   Cat('Rent & Home', Icons.home, Color(0xFF8D4F5F)),
   Cat('EMI & Loans', Icons.account_balance, Color(0xFF546E7A)),
   Cat('Investments', Icons.trending_up, Color(0xFF00897B)),
-  Cat('Transfers', Icons.swap_horiz, Color(0xFF039BE5)),
+  Cat('People', Icons.people_alt, Color(0xFF1E5BFF)),
   Cat('Cash & ATM', Icons.local_atm, Color(0xFF43A047), counted: false),
   Cat('Others', Icons.category, Color(0xFF757575)),
   Cat('Income', Icons.south_west, Color(0xFF2E7D32)),

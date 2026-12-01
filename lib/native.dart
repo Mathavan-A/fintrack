@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/services.dart';
 
 import 'db.dart';
@@ -102,6 +103,26 @@ class Native {
 /// Pulls new SMS / notifications from the native side, parses and stores them.
 class Sync {
   static bool _busy = false;
+  static final List<Map<String, String>> _log = [];
+
+  /// Last captured messages with what the parser made of them (for the Message log screen).
+  static Future<List<Map<String, dynamic>>> messageLog() async {
+    try {
+      final raw = await Db.getKv('rawlog');
+      if (raw == null) return [];
+      return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> _saveLog() async {
+    if (_log.isEmpty) return;
+    final old = await messageLog();
+    final all = [..._log.reversed, ...old].take(40).toList();
+    _log.clear();
+    await Db.setKv('rawlog', jsonEncode(all));
+  }
 
   /// Returns the number of new items stored.
   /// Pass [importDays] > 0 to import old SMS from the inbox.
@@ -135,6 +156,7 @@ class Sync {
         }
       }
       if (added > 0) await Transfers.pair();
+      await _saveLog();
     } catch (_) {
       // Never crash the UI because of a bad message.
     } finally {
@@ -156,6 +178,16 @@ class Sync {
     final label =
         src == 'notif' ? Parser.appLabel(sender) : Parser.senderLabel(sender);
     final p = Parser.parse(body, label);
+    _log.add({
+      'src': src,
+      'from': label,
+      'body': body,
+      'ts': '$ts',
+      'result': p == null
+          ? 'Ignored (not a payment)'
+          : '${p.expense ? 'Paid' : 'Received'} ₹${p.amount} · ${p.merchant} · ${p.category}',
+    });
+    if (_log.length > 60) _log.removeAt(0);
     if (p == null) return 0;
 
     // Bank + last digits, e.g. "IOB xx4702". Only SMS carry a reliable bank.

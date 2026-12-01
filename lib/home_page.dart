@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'accounts_page.dart';
 import 'db.dart';
 import 'insights_page.dart';
+import 'summary_page.dart';
 import 'native.dart';
 import 'txn_pages.dart';
 import 'util.dart';
@@ -251,15 +252,15 @@ class _HomePageState extends State<HomePage> with Reloader<HomePage> {
             child: Column(
               children: [
                 _nav(Icons.donut_large_outlined, const Color(0xFF0F9D7A),
-                    'Spending breakdown', top(byCat),
-                    () => _push(InsightsPage(month: month))),
+                    'Monthly summary', top(byCat),
+                    () => _push(MonthlySummaryPage(month: month))),
                 _div(),
                 _nav(
                     Icons.show_chart,
                     const Color(0xFF3949AB),
                     'Monthly trend',
                     prevSpent > 0 ? 'Last 6 months' : 'See how you spend over time',
-                    () => _push(InsightsPage(month: month, initialTab: 1))),
+                    () => _push(CategoryDetailPage(month: month))),
                 _div(),
                 _nav(
                     Icons.account_balance_wallet_outlined,
