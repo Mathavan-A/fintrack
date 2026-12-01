@@ -192,15 +192,31 @@ class Sync {
 
     // Bank + last digits, e.g. "IOB xx4702". Only SMS carry a reliable bank.
     final bank = src == 'sms' ? Parser.bankName(sender) : '';
-    final accLabel = p.account.isEmpty
-        ? ''
-        : (bank.isEmpty ? p.account : '$bank ${p.account}');
-    if (src == 'sms' && p.account.isNotEmpty && !p.isBill) {
+    final digits = p.account.replaceFirst('xx', '');
+    String accLabel;
+    if (bank.isEmpty) {
+      accLabel = p.account;
+    } else {
+      accLabel = await Db.resolveAccount(bank, digits);
+    }
+    if (src == 'sms' && digits.isNotEmpty && bank.isNotEmpty && !p.isBill) {
+      final k = accLabel;
+      final l4 = k.contains(' xx') ? k.split(' xx').last : digits;
+      await Db.upsertAccount(
+        key: k,
+        name: bank,
+        kind: p.kind,
+        last4: l4,
+        balance: p.balance,
+        isLimit: p.balanceIsLimit,
+        ts: ts,
+      );
+    } else if (src == 'sms' && digits.isNotEmpty && bank.isEmpty && !p.isBill) {
       await Db.upsertAccount(
         key: accLabel,
-        name: bank.isEmpty ? label : bank,
+        name: label,
         kind: p.kind,
-        last4: p.account.replaceFirst('xx', ''),
+        last4: digits,
         balance: p.balance,
         isLimit: p.balanceIsLimit,
         ts: ts,

@@ -61,13 +61,13 @@ class Parser {
   static RegExp _kw(String k) => RegExp(
       '(?:$k)' r"\s+([A-Za-z0-9][A-Za-z0-9&.'_\- ]{1,32}?)\s*" + _term,
       caseSensitive: false);
-  static final RegExp _expMer = _kw(r'\bat|\bto|towards|\binfo:?');
+  static final RegExp _expMer = _kw(r'\bpayee|\bat|\bto|towards|\binfo:?');
   static final RegExp _incMer = _kw(r'\bfrom|\bby');
   static const List<String> _bad = [
     'a/c', 'ac ', 'your', 'account', 'card', 'vpa', 'upi', 'bank', 'you', 'the '
   ];
   static final RegExp _acc = RegExp(
-      r'(?:a/c|acct|account|card|\bac)\.?\s*(?:no\.?|number)?\s*(?:ending(?: with| in)?|[x*]+|-)?\s*[x*]*(\d{3,4})\b',
+      r'(?:a/c|acct|account|card|\bac)\.?\s*(?:no\.?|number)?\s*(?:ending(?: with| in)?|[x*]+|-)?\s*[x*]*(\d{2,4})\b',
       caseSensitive: false);
   static final RegExp _bal = RegExp(
       r'(?:avl\.?|available)?\s*bal(?:ance)?\.?\s*(?:is|:|-)?\s*(?:rs\.?|inr|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',

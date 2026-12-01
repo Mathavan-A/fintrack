@@ -553,6 +553,34 @@ CREATE TABLE IF NOT EXISTS accounts(
     return rows.map(Account.fromMap).toList();
   }
 
+  /// Works out which saved account an SMS belongs to. Banks differ in how many
+  /// digits they show (xx02 vs xx4702), so digits are matched by their ending.
+  /// Returns the account key, e.g. "IOB xx4702", or just the bank name.
+  static Future<String> resolveAccount(String bank, String digits) async {
+    final d = await db;
+    final rows = await d.query('accounts', where: 'name = ?', whereArgs: [bank]);
+    final accs = rows.map(Account.fromMap).toList();
+    if (digits.isEmpty) {
+      return accs.length == 1 ? accs.first.key : bank;
+    }
+    for (final a in accs) {
+      if (a.last4 == digits || (a.last4.length > digits.length && a.last4.endsWith(digits))) {
+        return a.key;
+      }
+    }
+    for (final a in accs) {
+      if (a.last4.isNotEmpty && digits.length > a.last4.length && digits.endsWith(a.last4)) {
+        final newKey = '$bank xx$digits';
+        await d.update('accounts', {'key': newKey, 'last4': digits},
+            where: 'id = ?', whereArgs: [a.id]);
+        await d.update('txns', {'account': newKey},
+            where: 'account = ?', whereArgs: [a.key]);
+        return newKey;
+      }
+    }
+    return '$bank xx$digits';
+  }
+
   static Future<void> upsertAccount({
     required String key,
     required String name,
