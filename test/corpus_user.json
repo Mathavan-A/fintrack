@@ -1,0 +1,48 @@
+[
+ {
+  "sender": "VM-IOBSMS",
+  "text": "Your a/c XXXXX02 debited for payee MOHANRAJ K for Rs. 658.00 on 2026-12-02, ref 123456789012.",
+  "expense": true,
+  "amount": 658.0,
+  "merchant": "MOHANRAJ K"
+ },
+ {
+  "sender": "VK-ICICIT",
+  "text": "ICICI Bank Acc XX096 debited Rs. 149.00 on 02-Dec-26; SUNIL KUMAR A credited. UPI:634512345678. Call 18002662 for dispute.",
+  "expense": true,
+  "amount": 149.0,
+  "merchant": "SUNIL KUMAR A"
+ },
+ {
+  "sender": "VK-ICICIT",
+  "text": "ICICI Bank Acc XX096 debited Rs. 178.00 on 02-Dec-26; THILAK KAARTHIK P credited. UPI:634512345679. Call 18002662 for dispute.",
+  "expense": true,
+  "amount": 178.0,
+  "merchant": "THILAK KAARTHIK P"
+ },
+ {
+  "sender": "com.google.android.apps.nbu.paisa.user",
+  "text": "THILAK KAARTHIK P paid you \u20b9178",
+  "expense": false,
+  "amount": 178.0,
+  "merchant": "THILAK KAARTHIK P"
+ },
+ {
+  "sender": "VM-SBIUPI",
+  "text": "Dear UPI user A/C X4702 debited by 120.0 on date 02Dec26 trf to SWIGGY Refno 633212345678. If not u? call 1800111109",
+  "expense": true,
+  "amount": 120.0,
+  "merchant": "SWIGGY"
+ },
+ {
+  "sender": "AX-HDFCBK",
+  "text": "Rs. 500.00 credited to a/c XXXXXX1234 on 02-12-26 by a/c linked to VPA ravi@okhdfc (UPI Ref No 633212345680)",
+  "expense": false,
+  "amount": 500.0
+ },
+ {
+  "sender": "VM-HDFCBK",
+  "text": "Your OTP for transaction of Rs.500 is 123456. Do not share.",
+  "ignore": true
+ }
+]

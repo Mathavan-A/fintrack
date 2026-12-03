@@ -177,7 +177,7 @@ class Sync {
         DateTime.now().millisecondsSinceEpoch;
     final label =
         src == 'notif' ? Parser.appLabel(sender) : Parser.senderLabel(sender);
-    final p = Parser.parse(body, label);
+    final p = Parser.parse(body, label, sender: sender);
     _log.add({
       'src': src,
       'from': label,

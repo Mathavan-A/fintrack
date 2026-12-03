@@ -47,6 +47,9 @@ jobs:
       - name: Sign with the FinTrack key
         run: python3 ci/patch_signing.py build_app/android/app
 
+      - name: Parser tests
+        run: dart tool/check_parser.dart
+
       - name: Analyze
         working-directory: build_app
         run: |
